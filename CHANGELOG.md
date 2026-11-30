@@ -8,6 +8,10 @@
   reported DEX code optimisation below its threshold (obfuscation 1%), which
   limits an app's visibility and publishing. The APK also gets smaller, since
   unused classes and resources are dropped along the way.
+- Adding a recovery email that already belongs to another account signs you in
+  to that account instead of failing. The gateway joins the two and answers with
+  a session for the one that held the address; the app adopts it, so you end up
+  in that account rather than holding a token for one that no longer exists.
 
 ### Changed
 
@@ -28,6 +32,22 @@
   unreadable without them. Play reads the copy embedded in the App Bundle; the
   APKs published on GitHub now ship a `mapping.txt` beside them, and the build
   fails if one is missing, which also catches minification silently not running.
+
+### Fixed
+
+- **Adding an email that already had an account left the app holding a dead
+  token.** `POST /api/v2/auth/email/verify` answered with the updated profile,
+  and the app read every reply as one. The gateway now joins the two accounts
+  when the verified address belongs to another one: that account keeps
+  everything, this one is absorbed into it, and the reply is a session for the
+  survivor — so the bearer the call was made with belongs to an account that no
+  longer exists. Read as a profile, that reply produced an empty profile and
+  left the dead bearer in place, which looked like a successful link until the
+  next request failed. The verify call now reports which of the two happened,
+  and the session is installed through the same path every login uses, which
+  reloads the profile, referrals and rank for the account that survived. The
+  sheet says "Signed in to your existing account" rather than "Email linked"
+  when that is what happened.
 
 ## 1.0.11+12 — 2026-11-24
 
