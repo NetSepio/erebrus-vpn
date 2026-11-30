@@ -266,8 +266,9 @@ class GatewayAuthClient {
     }, bearerToken: bearerToken);
   }
 
-  /// `POST /api/v2/auth/email/verify` — verify OTP and link email.
-  Future<UserProfile> verifyEmailLink(
+  /// `POST /api/v2/auth/email/verify` — verify the OTP and link the email, or
+  /// join the account that already holds the address.
+  Future<EmailLinkResult> verifyEmailLink(
     String bearerToken, {
     required String email,
     required String code,
@@ -277,7 +278,20 @@ class GatewayAuthClient {
       {'email': email.trim(), 'code': code.trim()},
       bearerToken: bearerToken,
     );
-    return UserProfile.fromJson(map);
+    return emailLinkResult(map);
+  }
+
+  /// Reads a verify response. The gateway answers with the updated profile when
+  /// it attached the address to the account that asked, and with a session when
+  /// that account was absorbed into one that already held the address — the
+  /// bearer used for the call belongs to an account that no longer exists, so
+  /// the session has to replace it before anything else is called with it.
+  static EmailLinkResult emailLinkResult(Map<String, dynamic> map) {
+    final token = (map['token'] ?? map['access_token'] ?? '').toString();
+    if (token.isNotEmpty) {
+      return EmailLinkResult.joined(AuthSession.fromJson(map));
+    }
+    return EmailLinkResult.linked(UserProfile.fromJson(map));
   }
 
   /// `POST /api/v2/account/deletion-request` — request account deletion.
@@ -391,6 +405,21 @@ class AuthChallenge {
 }
 
 /// Login methods the gateway has configured (`GET /api/v2/auth/methods`).
+/// What verifying an email-link code did. Exactly one field is set.
+class EmailLinkResult {
+  const EmailLinkResult.linked(UserProfile this.profile) : session = null;
+  const EmailLinkResult.joined(AuthSession this.session) : profile = null;
+
+  /// Set when the address was attached to the account that asked.
+  final UserProfile? profile;
+
+  /// Set when that account was absorbed into the one holding the address. Its
+  /// previous bearer is dead and this session replaces it.
+  final AuthSession? session;
+
+  bool get joinedExistingAccount => session != null;
+}
+
 class AuthMethods {
   const AuthMethods({
     this.wallet = true,

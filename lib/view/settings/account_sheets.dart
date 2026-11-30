@@ -65,9 +65,16 @@ class _EmailLinkSheetState extends State<_EmailLinkSheet> {
 
   Future<void> _verify() async {
     try {
-      await widget.auth.verifyEmailLink(email: _pendingEmail, code: _codeCtrl.text.trim());
+      final joined = await widget.auth.verifyEmailLink(
+        email: _pendingEmail,
+        code: _codeCtrl.text.trim(),
+      );
       if (mounted) Navigator.of(context).pop();
-      Get.snackbar('Email linked', _pendingEmail, snackPosition: SnackPosition.BOTTOM);
+      Get.snackbar(
+        joined ? 'Signed in to your existing account' : 'Email linked',
+        _pendingEmail,
+        snackPosition: SnackPosition.BOTTOM,
+      );
     } on AuthException catch (e) {
       Get.snackbar('Verification failed', e.message, snackPosition: SnackPosition.BOTTOM);
     }

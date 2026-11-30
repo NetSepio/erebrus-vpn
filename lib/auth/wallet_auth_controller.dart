@@ -986,20 +986,36 @@ class WalletAuthController extends GetxController with WidgetsBindingObserver {
     }
   }
 
-  Future<void> verifyEmailLink({
+  /// Verifies a link code. Returns true when this account was absorbed into one
+  /// that already held the address: the gateway removed it and issued a session
+  /// for the survivor, so the signed-in account is now a different one.
+  Future<bool> verifyEmailLink({
     required String email,
     required String code,
   }) async {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated) return false;
     isLinkingEmail.value = true;
     profileError.value = null;
+    // Read before the call, as every login path does: a sign-in that starts
+    // while this is in flight must not have its session replaced by ours.
+    final generation = await sessions.generation();
     try {
-      final profile = await _authClient.verifyEmailLink(
+      final result = await _authClient.verifyEmailLink(
         _token!,
         email: email,
         code: code,
       );
-      _applyProfile(profile);
+      final session = result.session;
+      if (session == null) {
+        _applyProfile(result.profile!);
+        return false;
+      }
+      // The bearer this call was made with belongs to an account the gateway
+      // has removed. Installing the session it returned is what keeps the app
+      // signed in — and it reloads the profile, referrals and rank for the
+      // account that survived.
+      await _persistSession(session, method: 'email', generation: generation);
+      return true;
     } on AuthException catch (e) {
       profileError.value = e.message;
       rethrow;
