@@ -25,14 +25,21 @@ enum VpnPqLabel {
 /// (traffic through WireGuard needs a handshake, and a handshake needs the
 /// same PSK at both ends). Read from live tunnel state, never from a flag
 /// that outlives the tunnel.
+///
+/// A proven tunnel is `pq_psk` even when a later attempt was refused
+/// ([blockedReason]) and left it running. Under `required` ([required]), a
+/// tunnel that is up but not proven does not meet the policy, so it is
+/// `blocked`, never `classical`.
 VpnPqLabel computeVpnPqLabel({
   required bool connected,
   required bool healthy,
   required bool sealedPskProven,
   required String? blockedReason,
+  bool required = false,
 }) {
-  if (blockedReason != null) return VpnPqLabel.blocked;
   if (connected && healthy && sealedPskProven) return VpnPqLabel.pqPsk;
+  if (blockedReason != null) return VpnPqLabel.blocked;
+  if (required && connected) return VpnPqLabel.blocked;
   return VpnPqLabel.classical;
 }
 

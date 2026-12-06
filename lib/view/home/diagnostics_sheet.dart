@@ -166,9 +166,10 @@ class _DiagnosticsSheet extends StatelessWidget {
   /// The C4 label and C5 reason, exactly as the contract spells them.
   _DiagRow _quantumRow(VpnController vpn) {
     final label = vpn.pqLabel;
+    final reason = vpn.pqLabelReason;
     final parts = <String>[
       label.wire,
-      if (vpn.pqBlockedReason.value != null) vpn.pqBlockedReason.value!,
+      ?reason,
       if (PqServices.policy.stale.value) PqReason.policyStale,
     ];
     return _DiagRow.text('Quantum', parts.join(' · '), switch (label) {

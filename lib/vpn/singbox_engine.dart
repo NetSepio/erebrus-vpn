@@ -250,6 +250,20 @@ class SingboxEngine {
     }
   }
 
+  /// Empties the tunnel configuration saved in the system VPN settings on iOS
+  /// and macOS, where it holds the WireGuard private key and any sealed PSK.
+  /// Other platforms keep no such copy.
+  Future<void> clearTunnelConfiguration() async {
+    if (!PlatformCapabilities.isIOS && !PlatformCapabilities.isMacOS) return;
+    try {
+      await _method.invokeMethod<bool>('clearConfiguration');
+    } on MissingPluginException {
+      return;
+    } on PlatformException catch (e) {
+      debugPrint('[SingboxEngine] clearConfiguration failed: $e');
+    }
+  }
+
   /// Configures Apple VPN On Demand. Other platforms retain their existing
   /// app-launch auto-connect behavior and report this capability as absent.
   Future<bool> setOnDemandEnabled(bool enabled) async {

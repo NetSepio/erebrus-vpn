@@ -91,6 +91,30 @@ final class TunnelManager {
         setStage("disconnected")
     }
 
+    /// Stops the tunnel and empties the saved provider configuration, which
+    /// holds the sing-box profile with the WireGuard private key and, for a
+    /// sealed peer, the PSK. The VPN profile itself stays, so the next connect
+    /// needs no new system approval; the extension refuses to start without a
+    /// config, so On Demand or the Settings toggle cannot bring it up.
+    func clearConfiguration() async {
+        guard let manager = try? await loadManager() else { return }
+        manager.isOnDemandEnabled = false
+        manager.onDemandRules = []
+        manager.isEnabled = false
+        if manager.connection.status != .disconnected &&
+            manager.connection.status != .invalid {
+            manager.connection.stopVPNTunnel()
+            await waitUntilDisconnected(manager)
+        }
+        (manager.protocolConfiguration as? NETunnelProviderProtocol)?
+            .providerConfiguration = [:]
+        do {
+            try await manager.saveToPreferences()
+        } catch {
+            NSLog("[TunnelManager] clearing the configuration failed: \(error)")
+        }
+    }
+
     func setOnDemandEnabled(_ enabled: Bool) async -> Bool {
         guard let manager = try? await loadManager() else { return false }
         if enabled {

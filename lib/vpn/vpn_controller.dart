@@ -138,7 +138,18 @@ class VpnController extends GetxController {
     healthy: tunnelHealthy.value,
     sealedPskProven: pqSealedPskProven.value,
     blockedReason: pqBlockedReason.value,
+    required: PqServices.policy.policy.value.isRequired,
   );
+
+  /// The C5 reason behind a `blocked` label; null for any other label.
+  String? get pqLabelReason => pqLabel == VpnPqLabel.blocked
+      ? (pqBlockedReason.value ?? PqReason.pqUnavailable)
+      : null;
+
+  /// An adopted session's tunnel installed a sealed PSK; the label becomes
+  /// `pq_psk` only once an egress probe through it succeeds (V3: live state,
+  /// never the saved flag).
+  bool _sealedPskAwaitingProbe = false;
 
   StreamSubscription<VpnStage>? _stageSub;
   StreamSubscription<VpnStats>? _statsSub;
@@ -455,9 +466,11 @@ class VpnController extends GetxController {
 
   void _applySession(VpnSessionSnapshot? session) {
     if (session == null) return;
-    // The adopted tunnel is the one that was proven at connect; the health
-    // monitor keeps checking that it still carries traffic.
-    pqSealedPskProven.value = session.sealedPsk && !session.killSwitchActive;
+    // The saved flag says this config installed a sealed PSK, not that the
+    // tunnel carries traffic now: prove it again with the next egress probe.
+    pqSealedPskProven.value = false;
+    _sealedPskAwaitingProbe = session.sealedPsk && !session.killSwitchActive;
+    pqBlockedReason.value = null;
     mode.value = session.mode;
     _confirmedTransport = session.transport;
     activeTransport.value = session.transport;
@@ -509,6 +522,12 @@ class VpnController extends GetxController {
   /// Wipes locally stored WG keys and disconnects (used on sign-out / reset).
   Future<void> resetLocalVpnData() async {
     await disconnect().catchError((_) {});
+    // The system copy of the tunnel config holds the private key and PSK too.
+    try {
+      await _engine.clearTunnelConfiguration();
+    } catch (e) {
+      debugPrint('[VPN] clearing the saved tunnel config failed: $e');
+    }
     selectedNode.value = null;
     _confirmedTransport = null;
     activeTransport.value = null;
@@ -613,6 +632,7 @@ class VpnController extends GetxController {
     selectedNode.value = target;
     error.value = null;
     pqSealedPskProven.value = false;
+    _sealedPskAwaitingProbe = false;
     pqBlockedReason.value = null;
     stage.value = VpnStage.connecting;
 
@@ -734,6 +754,7 @@ class VpnController extends GetxController {
               );
               activeTransport.value = t;
               pqSealedPskProven.value = false;
+              _sealedPskAwaitingProbe = false;
               final srv = bundle.serverPublicKey;
               final srvShort = srv.length > 8 ? '${srv.substring(0, 8)}…' : srv;
               debugPrint(
@@ -816,6 +837,7 @@ class VpnController extends GetxController {
                   tunnelHealthy.value = false;
                   stage.value = VpnStage.error;
                   activeTransport.value = null;
+                  _blockIfRequired();
                   error.value =
                       'Connection lost — protection could not be verified';
                   if (_killSwitchEnabled) _pendingDropGeneration = generation;
@@ -867,6 +889,7 @@ class VpnController extends GetxController {
               : await _connectFailureMessage();
           if (generation != _generation) return;
           error.value = failure;
+          _blockIfRequired();
           stage.value = VpnStage.error;
           // One full pass is the verdict: re-running every transport only
           // keeps the device behind a tunnel that carries nothing.
@@ -991,6 +1014,7 @@ class VpnController extends GetxController {
     activeTransport.value = null;
     error.value = null;
     pqSealedPskProven.value = false;
+    _sealedPskAwaitingProbe = false;
     pqBlockedReason.value = null;
     egressIp.value = null;
     egressIpLoading.value = false;
@@ -1090,6 +1114,11 @@ class VpnController extends GetxController {
       _egressFailures = 0;
       tunnelHealthy.value = true;
       egressIp.value = ip;
+      if (_sealedPskAwaitingProbe) {
+        _sealedPskAwaitingProbe = false;
+        pqSealedPskProven.value = true;
+        debugPrint('[PQ] ${VpnPqLabel.pqPsk.wire} (adopted tunnel proven)');
+      }
       return;
     }
     _egressFailures += 1;
@@ -1100,8 +1129,18 @@ class VpnController extends GetxController {
       debugPrint('[VPN] tunnel up but egress failing — flagging unhealthy');
       stage.value = VpnStage.error;
       activeTransport.value = null;
+      _blockIfRequired();
       error.value = 'Connection health could not be verified';
       if (_killSwitchEnabled) unawaited(_engageKillSwitch());
+    }
+  }
+
+  /// Under `required`, a tunnel that came up but carried no traffic is a
+  /// failed handshake (V3): `blocked` with PQ_UNAVAILABLE, not a generic
+  /// error on a `classical` label.
+  void _blockIfRequired() {
+    if (PqServices.policy.policy.value.isRequired) {
+      pqBlockedReason.value = PqReason.pqUnavailable;
     }
   }
 

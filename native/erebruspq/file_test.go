@@ -96,7 +96,7 @@ func TestEncryptDecryptRoundTrip(t *testing.T) {
 
 	for name, id := range map[string]*Identity{"a": a, "b": b} {
 		out := filepath.Join(dir, "out-"+name)
-		if err := DecryptFile(NewOperation(), sealed, out, id.Secret); err != nil {
+		if err := DecryptFile(NewOperation(), sealed, out, t.TempDir(), id.Secret); err != nil {
 			t.Fatalf("recipient %s cannot decrypt: %v", name, err)
 		}
 		got, _ := os.ReadFile(out)
@@ -109,7 +109,7 @@ func TestEncryptDecryptRoundTrip(t *testing.T) {
 	}
 
 	out := filepath.Join(dir, "out-outsider")
-	if err := DecryptFile(NewOperation(), sealed, out, outsider.Secret); !errors.Is(err, ErrDecrypt) {
+	if err := DecryptFile(NewOperation(), sealed, out, t.TempDir(), outsider.Secret); !errors.Is(err, ErrDecrypt) {
 		t.Fatalf("an unpaired identity: err = %v, want ErrDecrypt", err)
 	}
 	assertNoOutput(t, dir, out)
@@ -176,7 +176,7 @@ func TestTamperedFilesLeaveNoOutput(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bad := writeFile(t, dir, "bad.age", m(good))
 			out := filepath.Join(dir, "plain-out")
-			if err := DecryptFile(NewOperation(), bad, out, id.Secret); !errors.Is(err, ErrDecrypt) {
+			if err := DecryptFile(NewOperation(), bad, out, t.TempDir(), id.Secret); !errors.Is(err, ErrDecrypt) {
 				t.Fatalf("err = %v, want ErrDecrypt", err)
 			}
 			assertNoOutput(t, dir, out)
@@ -203,7 +203,7 @@ func TestCancelDeletesPartialOutput(t *testing.T) {
 	plainOut := filepath.Join(dir, "plain")
 	op = NewOperation()
 	op.Cancel()
-	if err := DecryptFile(op, out, plainOut, id.Secret); !errors.Is(err, ErrCancelled) {
+	if err := DecryptFile(op, out, plainOut, t.TempDir(), id.Secret); !errors.Is(err, ErrCancelled) {
 		t.Fatalf("pre-cancelled decrypt: err = %v", err)
 	}
 	assertNoOutput(t, dir, plainOut)
@@ -339,7 +339,7 @@ func TestUpstreamVectors(t *testing.T) {
 	for _, v := range vf.Vectors {
 		for _, who := range v.Identities {
 			out := filepath.Join(dir, v.Ciphertext+"."+who)
-			if err := DecryptFile(nil, filepath.Join(vdir, v.Ciphertext), out, secrets[who]); err != nil {
+			if err := DecryptFile(nil, filepath.Join(vdir, v.Ciphertext), out, t.TempDir(), secrets[who]); err != nil {
 				t.Fatalf("%s with identity %s: %v", v.Ciphertext, who, err)
 			}
 			got, _ := os.ReadFile(out)
@@ -357,8 +357,8 @@ func TestErrorsCarryNoSecrets(t *testing.T) {
 	id := newIdentity(t)
 	secretName := filepath.Join(dir, "salary-2026.xlsx")
 	errs := []error{
-		DecryptFile(nil, secretName, filepath.Join(dir, "o"), id.Secret),
-		DecryptFile(nil, secretName, filepath.Join(dir, "o"), id.Secret[:len(id.Secret)-4]+"qqqq"),
+		DecryptFile(nil, secretName, filepath.Join(dir, "o"), t.TempDir(), id.Secret),
+		DecryptFile(nil, secretName, filepath.Join(dir, "o"), t.TempDir(), id.Secret[:len(id.Secret)-4]+"qqqq"),
 		EncryptFile(nil, secretName, filepath.Join(dir, "o"), id.Recipient),
 		EncryptFile(nil, secretName, filepath.Join(dir, "missing-dir", "o"), id.Recipient),
 	}
@@ -429,7 +429,7 @@ func TestLargeFileStreamsWithFlatMemory(t *testing.T) {
 	}
 	encDur := time.Since(start)
 	start = time.Now()
-	if err := DecryptFile(nil, sealed, filepath.Join(dir, "big.out"), id.Secret); err != nil {
+	if err := DecryptFile(nil, sealed, filepath.Join(dir, "big.out"), t.TempDir(), id.Secret); err != nil {
 		t.Fatal(err)
 	}
 	decDur := time.Since(start)
@@ -445,5 +445,54 @@ func TestLargeFileStreamsWithFlatMemory(t *testing.T) {
 		size>>20, encDur, float64(size>>20)/encDur.Seconds(), decDur, float64(size>>20)/decDur.Seconds(), growth>>10)
 	if growth > 16<<20 {
 		t.Fatalf("heap grew by %d MiB while streaming %d MiB: not flat", growth>>20, size>>20)
+	}
+}
+
+// TestDecryptStagesPlaintextPrivately: the plaintext is staged in the private
+// directory, not beside the destination, and nothing is left in either place
+// when the file fails to authenticate.
+func TestDecryptStagesPlaintextPrivately(t *testing.T) {
+	dir, private := t.TempDir(), t.TempDir()
+	id := newIdentity(t)
+	plain := filepath.Join(dir, "plain")
+	if err := os.WriteFile(plain, bytes.Repeat([]byte("x"), 200<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sealed := filepath.Join(dir, "sealed.age")
+	if err := EncryptFile(nil, plain, sealed, id.Recipient); err != nil {
+		t.Fatal(err)
+	}
+
+	out := filepath.Join(dir, "out")
+	if err := DecryptFile(nil, sealed, out, "", id.Secret); !errors.Is(err, ErrOutput) {
+		t.Fatalf("no private dir: %v, want ErrOutput", err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatal("output written without a private dir")
+	}
+
+	if err := DecryptFile(nil, sealed, out, private, id.Secret); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(out); len(got) != 200<<10 {
+		t.Fatalf("decrypted %d bytes", len(got))
+	}
+
+	// Truncate the last chunk: authentication fails at the end of the stream.
+	raw, _ := os.ReadFile(sealed)
+	bad := filepath.Join(dir, "bad.age")
+	if err := os.WriteFile(bad, raw[:len(raw)-10], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := DecryptFile(nil, bad, filepath.Join(dir, "bad.out"), private, id.Secret); !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("truncated: %v, want ErrDecrypt", err)
+	}
+	for _, d := range []string{dir, private} {
+		entries, _ := os.ReadDir(d)
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".erebruspq-") || e.Name() == "bad.out" {
+				t.Fatalf("%s left behind in %s", e.Name(), d)
+			}
+		}
 	}
 }

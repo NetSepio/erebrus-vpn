@@ -9,8 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 
 	"filippo.io/age"
 )
@@ -170,12 +172,16 @@ func EncryptFile(op *Operation, inPath, outPath, recipients string) error {
 }
 
 // DecryptFile opens the age file at inPath with identitySecret and writes the
-// plaintext to outPath. The plaintext goes to a private temporary file next to
-// outPath and is renamed into place only after the whole stream, including
-// its final chunk, has authenticated. On any error or cancel the partial
-// output is deleted and outPath is left untouched. Pass an outPath inside the
-// app's private storage; move the file onward only after this returns nil.
-func DecryptFile(op *Operation, inPath, outPath, identitySecret string) error {
+// plaintext to outPath. The plaintext is written to a temporary file in
+// privateDir, a directory only this app can read (its cache directory, say),
+// and moved to outPath only after the whole stream, including its final
+// chunk, has authenticated, so no unauthenticated plaintext ever sits where
+// other apps can see it. On any error or cancel the partial output is deleted
+// and outPath is left untouched.
+func DecryptFile(op *Operation, inPath, outPath, privateDir, identitySecret string) error {
+	if privateDir == "" {
+		return ErrOutput
+	}
 	id, err := age.ParseHybridIdentity(strings.TrimSpace(identitySecret))
 	if err != nil {
 		return ErrIdentity
@@ -190,7 +196,7 @@ func DecryptFile(op *Operation, inPath, outPath, identitySecret string) error {
 	if err != nil {
 		return ErrDecrypt
 	}
-	return writeAtomically(outPath, func(out io.Writer) error {
+	return writeVia(privateDir, outPath, func(out io.Writer) error {
 		// A read error here is a failed chunk: altered or truncated.
 		return copyCancellable(op, out, r, ErrDecrypt, ErrOutput)
 	})
@@ -198,8 +204,15 @@ func DecryptFile(op *Operation, inPath, outPath, identitySecret string) error {
 
 // writeAtomically runs fill against a 0600 temporary file in outPath's
 // directory and renames it to outPath only when fill and the flush succeed.
-func writeAtomically(outPath string, fill func(io.Writer) error) (err error) {
-	dir := filepath.Dir(outPath)
+func writeAtomically(outPath string, fill func(io.Writer) error) error {
+	return writeVia(filepath.Dir(outPath), outPath, fill)
+}
+
+// writeVia runs fill against a 0600 temporary file in dir and moves it to
+// outPath only when fill and the flush succeed. When dir and outPath are on
+// different filesystems, the finished file is copied to a temporary file
+// beside outPath and renamed from there, so outPath still appears whole.
+func writeVia(dir, outPath string, fill func(io.Writer) error) (err error) {
 	tmp, err := os.CreateTemp(dir, ".erebruspq-*.part")
 	if err != nil {
 		return ErrOutput
@@ -223,10 +236,40 @@ func writeAtomically(outPath string, fill func(io.Writer) error) (err error) {
 	if err := tmp.Close(); err != nil {
 		return ErrOutput
 	}
-	if err := os.Rename(tmpName, outPath); err != nil {
+	if renErr := os.Rename(tmpName, outPath); renErr == nil {
+		return nil
+	} else if !isCrossDevice(renErr) {
 		return ErrOutput
 	}
+	// Another filesystem. The content is complete (and, for a decrypt,
+	// authenticated), so copying it across is safe. The copy lands in
+	// outPath's own directory, where the rename can succeed; only a
+	// cross-device error takes this path, so it does not call back here.
+	src, err := os.Open(tmpName)
+	if err != nil {
+		return ErrOutput
+	}
+	defer src.Close()
+	if err := writeAtomically(outPath, func(out io.Writer) error {
+		if _, err := io.Copy(out, src); err != nil {
+			return ErrOutput
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	os.Remove(tmpName)
 	return nil
+}
+
+// isCrossDevice reports a rename that failed because the two paths are on
+// different filesystems. Windows uses ERROR_NOT_SAME_DEVICE (17), which is
+// EEXIST on Unix, so that number is only treated as a volume change there.
+func isCrossDevice(err error) bool {
+	if errors.Is(err, syscall.EXDEV) {
+		return true
+	}
+	return runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(17))
 }
 
 // copyCancellable streams src to dst, checking op before every chunk. Read

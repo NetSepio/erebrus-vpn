@@ -76,6 +76,11 @@ final class SingboxBridge {
                     let updated = await TunnelManager.shared.setOnDemandEnabled(enabled)
                     self.complete(result, with: updated)
                 }
+            case "clearConfiguration":
+                Task {
+                    await TunnelManager.shared.clearConfiguration()
+                    self.complete(result, with: true)
+                }
             case "lastError":
                 Task {
                     let error = await TunnelManager.shared.lastError

@@ -140,7 +140,27 @@ void main() {
       }
     });
 
-    test('a block reason wins over everything', () {
+    test('a block reason wins unless a proven tunnel is still up', () {
+      expect(
+        computeVpnPqLabel(
+          connected: false,
+          healthy: false,
+          sealedPskProven: false,
+          blockedReason: PqReason.sealedRequired,
+        ),
+        VpnPqLabel.blocked,
+      );
+      expect(
+        computeVpnPqLabel(
+          connected: true,
+          healthy: false,
+          sealedPskProven: true,
+          blockedReason: PqReason.pqUnavailable,
+        ),
+        VpnPqLabel.blocked,
+      );
+      // A refused attempt that left a proven tunnel running does not relabel
+      // it.
       expect(
         computeVpnPqLabel(
           connected: true,
@@ -148,7 +168,37 @@ void main() {
           sealedPskProven: true,
           blockedReason: PqReason.sealedRequired,
         ),
-        VpnPqLabel.blocked,
+        VpnPqLabel.pqPsk,
+      );
+    });
+
+    test('under required, a tunnel that is up but not proven is blocked', () {
+      for (final healthy in [true, false]) {
+        for (final proven in [true, false]) {
+          final label = computeVpnPqLabel(
+            connected: true,
+            healthy: healthy,
+            sealedPskProven: proven,
+            blockedReason: null,
+            required: true,
+          );
+          expect(
+            label,
+            healthy && proven ? VpnPqLabel.pqPsk : VpnPqLabel.blocked,
+            reason: 'healthy=$healthy proven=$proven',
+          );
+        }
+      }
+      // No tunnel: nothing to label blocked.
+      expect(
+        computeVpnPqLabel(
+          connected: false,
+          healthy: false,
+          sealedPskProven: false,
+          blockedReason: null,
+          required: true,
+        ),
+        VpnPqLabel.classical,
       );
     });
 
@@ -362,21 +412,58 @@ void main() {
       expect(req.body!.containsKey('wg_preshared_key'), isFalse);
     });
 
-    test('findClient matches node and key, skipping deleting rows', () async {
+    test(
+      'findClient matches the node peer id and key, skipping deleting rows',
+      () async {
+        // node_id on a row is the gateway's own UUID for the node; the node
+        // directory's id is the peer id, which the row carries as
+        // node_peer_id.
+        final sessions = _RecordingSessions(
+          clients: [
+            {
+              'id': 'a',
+              'node_id': 'uuid-1',
+              'node_peer_id': 'node-1',
+              'wg_public_key': 'k',
+              'status': 'deleting',
+            },
+            {
+              'id': 'b',
+              'node_id': 'uuid-2',
+              'node_peer_id': 'node-2',
+              'wg_public_key': 'k',
+              'status': 'active',
+            },
+            {
+              'id': 'c',
+              'node_id': 'uuid-1',
+              'node_peer_id': 'node-1',
+              'wg_public_key': 'k',
+              'status': 'active',
+            },
+          ],
+        );
+        final client = GatewayClient(
+          baseUrl: 'https://gateway.test',
+          sessions: sessions,
+        );
+        final row = await client.findClient(nodeId: 'node-1', wgPublicKey: 'k');
+        expect(row?.id, 'c');
+        expect(
+          await client.findClient(nodeId: 'uuid-1', wgPublicKey: 'k'),
+          isNull,
+          reason: 'the gateway UUID is not the id clients know a node by',
+        );
+        expect(
+          await client.findClient(nodeId: 'node-3', wgPublicKey: 'k'),
+          isNull,
+        );
+      },
+    );
+
+    test('a row from a gateway without node_peer_id matches node_id', () async {
       final sessions = _RecordingSessions(
         clients: [
-          {
-            'id': 'a',
-            'node_id': 'node-1',
-            'wg_public_key': 'k',
-            'status': 'deleting',
-          },
-          {
-            'id': 'b',
-            'node_id': 'node-2',
-            'wg_public_key': 'k',
-            'status': 'active',
-          },
           {
             'id': 'c',
             'node_id': 'node-1',
@@ -391,13 +478,26 @@ void main() {
       );
       final row = await client.findClient(nodeId: 'node-1', wgPublicKey: 'k');
       expect(row?.id, 'c');
-      expect(
-        await client.findClient(nodeId: 'node-3', wgPublicKey: 'k'),
-        isNull,
+    });
+
+    test('createClient posts without any PSK field', () async {
+      final sessions = _RecordingSessions(
+        createBody: _bundleJson(sealed: false),
       );
-      await client.deleteClient('c');
-      expect(sessions.requests.last.method, 'DELETE');
-      expect(sessions.requests.last.path, '/api/v2/vpn/clients/c');
+      final client = GatewayClient(
+        baseUrl: 'https://gateway.test',
+        sessions: sessions,
+      );
+      final bundle = await client.createClient(
+        nodeId: 'node-1',
+        wgPublicKey: 'k',
+        name: 'n',
+      );
+      expect(bundle.isSealed, isFalse);
+      final req = sessions.requests.single;
+      expect(req.method, 'POST');
+      expect(req.path, '/api/v2/vpn/clients');
+      expect(req.body, {'name': 'n', 'node_id': 'node-1', 'wg_public_key': 'k'});
     });
 
     test('gateway PQ codes surface as GatewayException codes', () async {
@@ -455,10 +555,11 @@ void main() {
     SealedPskProvisioner provisioner({
       bool enabled = true,
       QuantumPolicy policy = QuantumPolicy.defaults,
+      PskStore? pskStore,
     }) => SealedPskProvisioner(
       gateway: gw,
       seal: seal,
-      pskStore: store,
+      pskStore: pskStore ?? store,
       sealingEnabled: () => enabled,
       policy: () => policy,
     );
@@ -580,7 +681,9 @@ void main() {
         name: 'Laptop',
       );
       expect(b.installsSealedPsk, isTrue);
-      expect(gw.calls, ['find', 'delete:c1', 'createSealed']);
+      // Replaced in place: the gateway reuses the row, so nothing is deleted
+      // first and a failed registration leaves the old peer working.
+      expect(gw.calls, ['find', 'createSealed']);
     });
 
     test('a sealed peer whose PSK is gone is replaced, sealed again', () async {
@@ -598,7 +701,67 @@ void main() {
       );
       expect(b.installsSealedPsk, isTrue);
       expect(sealCalls, hasLength(1));
-      expect(gw.calls, ['find', 'delete:c1', 'createSealed']);
+      expect(gw.calls, ['find', 'createSealed']);
+    });
+
+    test('a PSK the store cannot keep is used now; next connect reseals', () async {
+      final failing = provisioner(pskStore: PskStore(storage: _FailingStorage()));
+      final b = await failing.provision(
+        node: pqNode,
+        wgPublicKey: 'client-key',
+        name: 'Laptop',
+      );
+      expect(b.installsSealedPsk, isTrue);
+      expect(b.localPsk, _psk);
+      // The peer exists and is sealed, but this device holds no PSK for it.
+      gw.existing = VpnClientRow(
+        id: 'c1',
+        nodeId: 'uuid-1',
+        nodePeerId: 'node-1',
+        wgPublicKey: 'client-key',
+        status: 'active',
+      );
+      gw.existingSealed = true;
+      gw.calls.clear();
+      final again = await failing.provision(
+        node: pqNode,
+        wgPublicKey: 'client-key',
+        name: 'Laptop',
+      );
+      expect(again.installsSealedPsk, isTrue);
+      expect(sealCalls, hasLength(2));
+      expect(gw.calls, ['find', 'createSealed']);
+    });
+
+    test('a failed replacement drops the PSK it was replacing', () async {
+      await store.write(
+        nodeId: 'node-1',
+        wgPublicKey: 'client-key',
+        psk: 'old-psk',
+      );
+      gw.existing = VpnClientRow(
+        id: 'c1',
+        nodeId: 'uuid-1',
+        nodePeerId: 'node-1',
+        wgPublicKey: 'client-key',
+        status: 'active',
+      );
+      // The node's peer is classical, so the stored PSK is stale.
+      gw.existingSealed = false;
+      gw.createError = GatewayException('node down', statusCode: 502);
+      await expectLater(
+        provisioner().provision(
+          node: pqNode,
+          wgPublicKey: 'client-key',
+          name: 'Laptop',
+        ),
+        throwsA(isA<GatewayException>()),
+      );
+      expect(gw.calls, ['find', 'fetch:c1', 'createSealed']);
+      expect(
+        await store.read(nodeId: 'node-1', wgPublicKey: 'client-key'),
+        isNull,
+      );
     });
 
     test(
@@ -752,7 +915,7 @@ void main() {
           enabled: false,
         ).provision(node: pqNode, wgPublicKey: 'client-key', name: 'Laptop');
         expect(b.isSealed, isFalse);
-        expect(gw.calls, ['provision', 'find', 'delete:c1', 'provision']);
+        expect(gw.calls, ['provision', 'create']);
       },
     );
 
@@ -876,9 +1039,23 @@ void main() {
       expect(s.stale.value, isTrue);
     });
 
-    test('an older gateway (no policy) means the defaults', () async {
+    test('a profile without a policy keeps the cache, marked stale', () async {
       final s = QuantumPolicyStore();
       await s.apply(_required);
+      await s.apply(null);
+      expect(s.policy.value, _required);
+      expect(s.stale.value, isTrue);
+      final again = QuantumPolicyStore();
+      await again.load();
+      expect(again.policy.value, _required);
+      // A real policy clears it.
+      await s.apply(QuantumPolicy.defaults);
+      expect(s.policy.value, QuantumPolicy.defaults);
+      expect(s.stale.value, isFalse);
+    });
+
+    test('with no cache, a profile without a policy is the defaults', () async {
+      final s = QuantumPolicyStore();
       await s.apply(null);
       expect(s.policy.value, QuantumPolicy.defaults);
     });
@@ -991,6 +1168,23 @@ class _RecordingSessions extends AuthRepository {
   }
 }
 
+/// Secure storage whose writes fail, as an OS keystore can.
+class _FailingStorage extends FlutterSecureStorage {
+  _FailingStorage();
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) => Future.error(PlatformException(code: 'write failed'));
+}
+
 class _FakeGateway implements PqGateway {
   final calls = <String>[];
   final sealedValues = <String>[];
@@ -1033,9 +1227,17 @@ class _FakeGateway implements PqGateway {
   }
 
   @override
-  Future<void> deleteClient(String clientId) async {
-    calls.add('delete:$clientId');
-    existing = null;
+  Future<CredentialBundle> createClient({
+    required String nodeId,
+    required String wgPublicKey,
+    required String name,
+  }) async {
+    calls.add('create');
+    if (provisionSealedTimes > 0) {
+      provisionSealedTimes--;
+      return _bundle(sealed: true);
+    }
+    return _bundle();
   }
 
   @override

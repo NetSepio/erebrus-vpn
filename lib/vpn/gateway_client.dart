@@ -134,17 +134,28 @@ class GatewayClient implements PqGateway {
   }) async {
     final clients = await listVpnClients();
     for (final c in clients) {
-      if (c.nodeId != nodeId || c.wgPublicKey != wgPublicKey) continue;
+      if (!c.isFor(nodeId) || c.wgPublicKey != wgPublicKey) continue;
       if (c.status == 'deleting') continue;
       return c;
     }
     return null;
   }
 
-  /// `DELETE /api/v2/vpn/clients/{id}` (gateway row and node peer).
+  /// `POST /api/v2/vpn/clients` only, without a PSK. The gateway reuses the
+  /// row for this node and key, and the node replaces the peer in place, so
+  /// this turns a sealed peer classical without deleting it first.
   @override
-  Future<void> deleteClient(String clientId) async {
-    await _request('DELETE', '/api/v2/vpn/clients/$clientId');
+  Future<CredentialBundle> createClient({
+    required String nodeId,
+    required String wgPublicKey,
+    required String name,
+  }) async {
+    final decoded = await _postJson('/api/v2/vpn/clients', {
+      'name': name,
+      'node_id': nodeId,
+      'wg_public_key': wgPublicKey,
+    });
+    return CredentialBundle.fromJson(_unwrapBundle(decoded));
   }
 
   /// Registers a peer with a sealed PSK (C2): `wg_psk_sealed`, never
@@ -173,7 +184,7 @@ class GatewayClient implements PqGateway {
     try {
       final clients = await listVpnClients();
       for (final c in clients) {
-        if (c.nodeId != nodeId || c.wgPublicKey != wgPublicKey) continue;
+        if (!c.isFor(nodeId) || c.wgPublicKey != wgPublicKey) continue;
         if (c.status == 'deleting') continue;
         return await fetchClientConfig(c.id);
       }
@@ -310,19 +321,32 @@ class VpnClientRow {
     required this.nodeId,
     required this.wgPublicKey,
     required this.status,
+    this.nodePeerId = '',
   });
 
   final String id;
+
+  /// The gateway's own id for the node (`node_id` on the row). It is not the
+  /// id the node directory gives clients; see [nodePeerId].
   final String nodeId;
+
+  /// The node's peer id (`node_peer_id`), the id [VpnNode.id] holds. Empty
+  /// from a gateway that does not send it.
+  final String nodePeerId;
   final String wgPublicKey;
   final String status;
 
   /// Paused by the gateway because the plan no longer covers this device.
   bool get isPlanPaused => status == 'suspended_plan_limit';
 
+  /// Whether this row belongs to the node [VpnNode.id] names.
+  bool isFor(String nodeId) =>
+      nodePeerId.isNotEmpty ? nodePeerId == nodeId : this.nodeId == nodeId;
+
   factory VpnClientRow.fromJson(Map<String, dynamic> j) => VpnClientRow(
     id: (j['id'] ?? '').toString(),
     nodeId: (j['node_id'] ?? '').toString(),
+    nodePeerId: (j['node_peer_id'] ?? '').toString(),
     wgPublicKey: (j['wg_public_key'] ?? '').toString(),
     status: (j['status'] ?? '').toString(),
   );

@@ -21,7 +21,12 @@ abstract interface class PqGateway {
 
   Future<CredentialBundle> fetchClientConfig(String clientId);
 
-  Future<void> deleteClient(String clientId);
+  /// `POST /api/v2/vpn/clients` only, with no PSK.
+  Future<CredentialBundle> createClient({
+    required String nodeId,
+    required String wgPublicKey,
+    required String name,
+  });
 
   /// `POST /api/v2/vpn/clients` only, with `wg_psk_sealed` and never
   /// `wg_preshared_key`.
@@ -141,14 +146,15 @@ class SealedPskProvisioner {
       pskRecipient: pq.pskRecipient,
       pskRecipientSig: pq.pskRecipientSig,
     );
+    // A classical peer, or a sealed one whose PSK this device no longer has,
+    // is replaced in place: the gateway reuses the row for this node and key
+    // and the node updates the peer. Nothing is deleted first, so a failure
+    // here leaves the old peer as it was. Any PSK held for it is dropped now,
+    // because the node may install the new one even if this call fails.
     if (existing != null) {
-      // A classical peer, or a sealed one whose PSK this device no longer
-      // has: replace it. The node keys peers by WireGuard key, so the old
-      // client goes first.
       debugPrint('[PQ] replacing peer on ${node.name} with a sealed one');
-      await gateway.deleteClient(existing.id);
-      await pskStore.delete(nodeId: node.id, wgPublicKey: wgPublicKey);
     }
+    await pskStore.delete(nodeId: node.id, wgPublicKey: wgPublicKey);
     final bundle = await gateway.createSealedClient(
       nodeId: node.id,
       wgPublicKey: wgPublicKey,
@@ -164,11 +170,16 @@ class SealedPskProvisioner {
         'The node did not confirm the post-quantum key',
       );
     }
-    await pskStore.write(
+    final kept = await pskStore.write(
       nodeId: node.id,
       wgPublicKey: wgPublicKey,
       psk: sealed.psk,
     );
+    if (!kept) {
+      // The tunnel still uses it now. Without a stored copy the next connect
+      // cannot reuse this peer, so it seals and registers a new PSK.
+      debugPrint('[PQ] PSK kept for this session only; next connect reseals');
+    }
     return bundle.withLocalPsk(sealed.psk);
   }
 
@@ -193,13 +204,9 @@ class SealedPskProvisioner {
     );
     if (stored != null) return bundle.withLocalPsk(stored);
     // Its PSK is gone from this device, so the node would reject every
-    // handshake. Replace it with a classical peer.
-    final existing = await gateway.findClient(
-      nodeId: node.id,
-      wgPublicKey: wgPublicKey,
-    );
-    if (existing != null) await gateway.deleteClient(existing.id);
-    final fresh = await gateway.provisionClient(
+    // handshake. Register the same peer again without a PSK: the node
+    // replaces it in place with a classical one.
+    final fresh = await gateway.createClient(
       nodeId: node.id,
       wgPublicKey: wgPublicKey,
       name: name,

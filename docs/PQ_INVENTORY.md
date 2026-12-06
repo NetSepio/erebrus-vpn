@@ -80,7 +80,8 @@ handshake with that PSK (a wrong PSK fails every handshake silently).
   key included, in `NETunnelProviderProtocol.providerConfiguration`
   (`ios/Runner/TunnelManager.swift:70`), which the extension reads at start
   (`ios/ErebrusTunnel/PacketTunnelProvider.swift:29`). The PSK travels the
-  same way, with the same exposure as the private key.
+  same way, with the same exposure as the private key. "Reset local VPN data"
+  now clears it (`TunnelManager.clearConfiguration`, iOS and macOS).
 
 ### 6. VPN state for AI and Drop (V3)
 
@@ -92,9 +93,9 @@ to extend. Per V3 nothing was added; see "Decisions needed".
 
 | Work order | Change |
 |---|---|
-| V1 | `native/erebruspq` Go package: `SealPSK`, `VerifyRecipient`, plus Drop's D1 file functions (`GenerateIdentity`, `EncryptFile`, `DecryptFile`, `Fingerprint`, `IsSealed`) on age v1.3.2. Bound into `libbox.aar` on Android (`io.nekohasekai.libbox.erebruspq.Erebruspq`), and into `Erebruspq.xcframework` for Runner on iOS and macOS. |
+| V1 | `native/erebruspq` Go package: `SealPSK`, `VerifyRecipient`, plus Drop's D1 file functions (`GenerateIdentity`, `EncryptFile`, `DecryptFile`, `Fingerprint`, `IsSealed`) on age v1.3.2. `DecryptFile` stages plaintext in a private directory the caller passes. Rebuild the bridge binaries to pick up that signature. Bound into `libbox.aar` on Android (`io.nekohasekai.libbox.erebruspq.Erebruspq`), and into `Erebruspq.xcframework` for Runner on iOS and macOS. |
 | V2 | `SealedPskProvisioner` (`lib/vpn/pq/sealed_provisioner.dart`) seals for PQ-capable nodes, sends `wg_psk_sealed` only, installs the PSK into the sing-box peer (`pre_shared_key`) only when the bundle says `psk_mode: sealed`, and keeps it in `PskStore` (Keychain "this device only" / the excluded Android store, no desktop fallback). |
-| V3 | `VpnController.pqLabel` (`pq_psk` / `classical` / `blocked`), `required` blocking with `PQ_UNAVAILABLE` or `SEALED_REQUIRED`, policy cache with `POLICY_STALE`, a "Quantum" row in network diagnostics. |
+| V3 | `VpnController.pqLabel` (`pq_psk` / `classical` / `blocked`), `required` blocking with `PQ_UNAVAILABLE` or `SEALED_REQUIRED`, policy cache with `POLICY_STALE`, a "Quantum" row in network diagnostics. The label comes from live tunnel state: a session resumed at launch is `pq_psk` only after an egress probe through it, and under `required` a tunnel that is up but not proven is `blocked`. A profile without `quantum_policy` keeps the cached policy and marks it stale. |
 | V4 | `EREBRUS_PQ_PSK_PLATFORMS` dart-define, empty by default, so every platform is off. Windows and Linux stay off whatever the list says. |
 
 ## Plan review
@@ -118,7 +119,9 @@ to extend. Per V3 nothing was added; see "Decisions needed".
   refuses other versions.
 - **Peer removal (V2 "delete it when the peer is removed").** The app has no
   screen that deletes a gateway client. The PSK is deleted when the peer is
-  replaced, when the WireGuard key rotates, and on "reset local VPN data". A
+  replaced (the gateway reuses the client row for the same node and key, so
+  the node replaces the peer in place), when the WireGuard key rotates, and on
+  "reset local VPN data". A
   device removed from the dashboard leaves its PSK on the device until the
   next connect replaces it; the key is then useless.
 
@@ -133,5 +136,6 @@ to extend. Per V3 nothing was added; see "Decisions needed".
    paths unavailable until the apps merge. AI currently fails closed (no
    tunnel is ever assumed).
 3. **iOS `providerConfiguration`.** The PSK and the WireGuard private key both
-   sit in the tunnel's saved configuration. Moving both to a shared Keychain
-   access group is separate work.
+   sit in the tunnel's saved configuration until a reset clears it. Moving both
+   to a shared Keychain access group is separate work. Windows and Linux keep
+   the sing-box config on disk the same way.
