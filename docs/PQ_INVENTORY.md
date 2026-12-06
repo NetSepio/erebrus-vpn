@@ -1,0 +1,137 @@
+# Erebrus Quantum: VPN client inventory and plan review
+
+Step 0 of `docs/PQ_PLAN.md`, taken on branch `feat/pq-ready` from `main` at
+`e08a1cc` (2026-12-06). The gateway and node sides (G1–G5, N1–N4) are on
+`feat/pq-ready` in `erebrus-gateway` and `erebrus`.
+
+## Inventory
+
+### 1. Native bridge and Go version
+
+- **libbox** (sing-box `v1.11.15`, `experimental/libbox`) bound with gomobile
+  (`scripts/libbox-common.sh`, pinned `GOMOBILE_VERSION`). sing-box's own
+  `go.mod` says `go 1.20`; the gomobile pin raises it to 1.25. sing-box
+  v1.11.15 does not link with Go 1.27 (`scripts/build-libbox.sh` checks for
+  unresolved `//go:linkname` symbols), so builds need **Go 1.25–1.26**. CI and
+  release use `actions/setup-go` `1.26`.
+- **Android**: `scripts/build-libbox.sh` → `android/app/libs/libbox.aar`.
+  Everything runs in one process: `MainActivity.kt` owns the
+  `dev.erebrus/singbox` MethodChannel and the VpnService.
+- **iOS and macOS**: `Libbox.xcframework` is linked **only into the
+  `ErebrusTunnel` Network Extension** (a separate process). Runner has no Go.
+  Runner talks to the extension through `NETunnelProviderManager`
+  (`ios/Runner/TunnelManager.swift`).
+- **Windows and Linux**: the sing-box CLI is fetched as a binary
+  (`scripts/fetch-singbox-cli.sh`) and driven by
+  `lib/vpn/singbox_desktop_runner.dart`. No Go library is linked into the app.
+
+Consequence for V1: the bridge goes into libbox on Android, into a separate
+small `Erebruspq.xcframework` linked into Runner on iOS and macOS (Runner, not
+the extension, builds the registration request), and is **not available on
+Windows or Linux** without new native work.
+
+### 2. WireGuard keypair and registration request
+
+- Keypair: `SingboxEngine.generateWireGuardKeyPair`
+  (`lib/vpn/singbox_engine.dart:272`) calls native `genWgKeys` (libbox on
+  Android, CryptoKit `Curve25519` in `ios/Runner/SingboxPlugin.swift:159` and
+  the macOS equivalent), with a Dart fallback in `lib/vpn/wg_keygen.dart`.
+- Registration: `GatewayClient.provisionClient` (`lib/vpn/gateway_client.dart`)
+  reuses the row for this node and key (`GET /api/v2/vpn/clients`, then
+  `GET …/{id}/config`) or creates one (`POST /api/v2/vpn/clients` with
+  `name`, `node_id`, `wg_public_key`). It never sent `wg_preshared_key`.
+  Orchestrated by `GatewayController` (`lib/vpn/gateway_controller.dart`).
+
+### 3. Bundle to tunnel config
+
+One path for every platform: `SingboxConfigBuilder.build`
+(`lib/vpn/vpn_models.dart:640`) turns the `CredentialBundle` into a sing-box
+JSON profile. Direct WireGuard builds the `wg-out` endpoint and peer itself;
+VLESS+REALITY and Hysteria2 take the node's `singbox_profile` and detour the
+same WireGuard peer through the carrier. No WireGuard `.conf` is ever built
+for the tunnel (guest mode imports `.conf` files; it does not export them).
+
+### 4. Tunnel state and last handshake
+
+- State: the `VpnStage` stream from the engine
+  (`VpnController._stageSub`) plus the health probe
+  (`tunnelHealthy`, `_healthTimer`) that sends traffic through the tunnel.
+- **Last-handshake time is not available.** libbox v1.11 exposes no
+  WireGuard handshake API on any platform, and the desktop CLI does not
+  report it. The clash API gives traffic counters only.
+
+Consequence for V3: "a handshake has completed since install" is proven by
+traffic. The route's final outbound is `wg-out` for every transport, so a
+successful health probe after the config was installed implies a WireGuard
+handshake with that PSK (a wrong PSK fails every handshake silently).
+
+### 5. Secrets at rest, and what the extension reads
+
+- `ErebrusSecureStorage` (`lib/platform/secure_storage.dart`): Keystore-wrapped
+  store on Android (`resetOnError: true`), Keychain on Apple platforms
+  (non-data-protection keychain on macOS), and on desktop a fallback to
+  plain preferences (`DesktopPrefsStorage`) when the keychain is missing.
+- Android backup and device transfer exclude `FlutterSecureStorage.xml`
+  (`android/app/src/main/res/xml/backup_rules.xml`,
+  `data_extraction_rules.xml`). The comment in `data_extraction_rules.xml`
+  says `resetOnError: false`; the code says `true`. The comment is stale.
+- iOS and macOS: the extension cannot read Runner's Keychain items (no shared
+  access group). Runner passes the whole sing-box profile, WireGuard private
+  key included, in `NETunnelProviderProtocol.providerConfiguration`
+  (`ios/Runner/TunnelManager.swift:70`), which the extension reads at start
+  (`ios/ErebrusTunnel/PacketTunnelProvider.swift:29`). The PSK travels the
+  same way, with the same exposure as the private key.
+
+### 6. VPN state for AI and Drop (V3)
+
+Erebrus AI and Erebrus Drop are separate apps (separate repos, bundle IDs and
+processes). Neither reads VPN state today, and there is no shared in-app state
+to extend. Per V3 nothing was added; see "Decisions needed".
+
+## What this branch does
+
+| Work order | Change |
+|---|---|
+| V1 | `native/erebruspq` Go package: `SealPSK`, `VerifyRecipient`, plus Drop's D1 file functions (`GenerateIdentity`, `EncryptFile`, `DecryptFile`, `Fingerprint`, `IsSealed`) on age v1.3.2. Bound into `libbox.aar` on Android (`io.nekohasekai.libbox.erebruspq.Erebruspq`), and into `Erebruspq.xcframework` for Runner on iOS and macOS. |
+| V2 | `SealedPskProvisioner` (`lib/vpn/pq/sealed_provisioner.dart`) seals for PQ-capable nodes, sends `wg_psk_sealed` only, installs the PSK into the sing-box peer (`pre_shared_key`) only when the bundle says `psk_mode: sealed`, and keeps it in `PskStore` (Keychain "this device only" / the excluded Android store, no desktop fallback). |
+| V3 | `VpnController.pqLabel` (`pq_psk` / `classical` / `blocked`), `required` blocking with `PQ_UNAVAILABLE` or `SEALED_REQUIRED`, policy cache with `POLICY_STALE`, a "Quantum" row in network diagnostics. |
+| V4 | `EREBRUS_PQ_PSK_PLATFORMS` dart-define, empty by default, so every platform is off. Windows and Linux stay off whatever the list says. |
+
+## Plan review
+
+- **Contract.** No changes. The bundle field `wireguard.psk_mode` and the
+  node record fields `pq_capable` and `capabilities.pq` are read exactly as
+  C1–C2 define them; the node WireGuard key the signature covers is
+  `endpoints.wireguard.public_key`, used verbatim. A client-side seal opened
+  on the node's real code path in a cross-repo test (sealed blob 2588 bytes,
+  well under the gateway's 4096 limit).
+- **`wg show` acceptance (V2).** There is no `wg show` equivalent on any
+  platform (inventory 4). The label is proven by traffic over `wg-out` after
+  install. A node-side `wg show` during device testing remains the direct
+  check.
+- **V1 "tests pass on Android, iOS and one desktop target".** The Go tests run
+  on the host (macOS) and in CI on Linux. Android and iOS run the same Go code
+  through gomobile; on-device runs are part of the per-platform V4 gate.
+- **Desktop Go version.** The Apple bridge must be built with Go 1.25 or 1.26.
+  Go 1.27 stamps it for macOS 13, above Runner's 12.0 deployment target, so
+  the app would not load on macOS 12. `scripts/build-erebruspq-apple.sh`
+  refuses other versions.
+- **Peer removal (V2 "delete it when the peer is removed").** The app has no
+  screen that deletes a gateway client. The PSK is deleted when the peer is
+  replaced, when the WireGuard key rotates, and on "reset local VPN data". A
+  device removed from the dashboard leaves its PSK on the device until the
+  next connect replaces it; the key is then useless.
+
+## Decisions needed
+
+1. **Windows and Linux.** No Go in those builds. Options: a c-shared
+   `erebruspq` library loaded through FFI, or move those platforms to libbox.
+   Until then they stay `classical`.
+2. **VPN state for AI and Drop.** They are separate apps, so "existing in-app
+   state" does not exist. Options: an OS-level signal (a local socket or
+   app-group file the VPN writes), or declare remote AI and Drop `required`
+   paths unavailable until the apps merge. AI currently fails closed (no
+   tunnel is ever assumed).
+3. **iOS `providerConfiguration`.** The PSK and the WireGuard private key both
+   sit in the tunnel's saved configuration. Moving both to a shared Keychain
+   access group is separate work.

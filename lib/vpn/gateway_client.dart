@@ -5,13 +5,14 @@ import '../auth/auth_repository.dart';
 import '../auth/session_exception.dart';
 import '../auth/session_transport.dart';
 import 'gateway_http.dart';
+import 'pq/sealed_provisioner.dart';
 import 'vpn_models.dart';
 
 export 'gateway_config.dart'
     show kDefaultGatewayUrl, kGatewayUrl, resolveGatewayUrl;
 
 /// Thin HTTP client for the Erebrus gateway discovery + provisioning APIs.
-class GatewayClient {
+class GatewayClient implements PqGateway {
   GatewayClient({
     String? baseUrl,
     this._bearerToken,
@@ -93,6 +94,7 @@ class GatewayClient {
         .toList();
   }
 
+  @override
   Future<CredentialBundle> provisionClient({
     required String nodeId,
     required String wgPublicKey,
@@ -124,6 +126,45 @@ class GatewayClient {
     }
   }
 
+  /// The live client row for this node + WireGuard key, if any.
+  @override
+  Future<VpnClientRow?> findClient({
+    required String nodeId,
+    required String wgPublicKey,
+  }) async {
+    final clients = await listVpnClients();
+    for (final c in clients) {
+      if (c.nodeId != nodeId || c.wgPublicKey != wgPublicKey) continue;
+      if (c.status == 'deleting') continue;
+      return c;
+    }
+    return null;
+  }
+
+  /// `DELETE /api/v2/vpn/clients/{id}` (gateway row and node peer).
+  @override
+  Future<void> deleteClient(String clientId) async {
+    await _request('DELETE', '/api/v2/vpn/clients/$clientId');
+  }
+
+  /// Registers a peer with a sealed PSK (C2): `wg_psk_sealed`, never
+  /// `wg_preshared_key`. The sealed value is opaque here and is not logged.
+  @override
+  Future<CredentialBundle> createSealedClient({
+    required String nodeId,
+    required String wgPublicKey,
+    required String name,
+    required String wgPskSealed,
+  }) async {
+    final decoded = await _postJson('/api/v2/vpn/clients', {
+      'name': name,
+      'node_id': nodeId,
+      'wg_public_key': wgPublicKey,
+      'wg_psk_sealed': wgPskSealed,
+    });
+    return CredentialBundle.fromJson(_unwrapBundle(decoded));
+  }
+
   /// Returns credentials for an existing gateway client row (same node + WG key).
   Future<CredentialBundle?> fetchExistingClientBundle({
     required String nodeId,
@@ -152,6 +193,7 @@ class GatewayClient {
         .toList();
   }
 
+  @override
   Future<CredentialBundle> fetchClientConfig(String clientId) async {
     final decoded = await _getJson('/api/v2/vpn/clients/$clientId/config');
     return CredentialBundle.fromJson(_unwrapBundle(decoded));

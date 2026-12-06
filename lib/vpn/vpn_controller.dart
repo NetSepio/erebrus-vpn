@@ -12,6 +12,8 @@ import '../settings/split_tunnel_config.dart';
 import 'gateway_client.dart';
 import 'gateway_controller.dart';
 import 'gateway_errors.dart';
+import 'pq/pq_models.dart';
+import 'pq/pq_services.dart';
 import 'egress_ip_probe.dart';
 import 'singbox_engine.dart';
 import 'vpn_models.dart';
@@ -121,6 +123,22 @@ class VpnController extends GetxController {
   /// Tracked here so the connect screen's elapsed timer stays accurate across
   /// view rebuilds instead of restarting from zero each time the view mounts.
   final connectedSince = Rxn<DateTime>();
+
+  /// The running config installed a sealed PSK and has carried traffic since
+  /// (V3). Cleared whenever a new config starts or the tunnel is torn down.
+  final pqSealedPskProven = false.obs;
+
+  /// Set when policy refused the connection (C5 code); the label is then
+  /// `blocked` until the next connect attempt or a disconnect.
+  final pqBlockedReason = RxnString();
+
+  /// The C4 VPN label for the live tunnel.
+  VpnPqLabel get pqLabel => computeVpnPqLabel(
+    connected: isConnected,
+    healthy: tunnelHealthy.value,
+    sealedPskProven: pqSealedPskProven.value,
+    blockedReason: pqBlockedReason.value,
+  );
 
   StreamSubscription<VpnStage>? _stageSub;
   StreamSubscription<VpnStats>? _statsSub;
@@ -437,6 +455,9 @@ class VpnController extends GetxController {
 
   void _applySession(VpnSessionSnapshot? session) {
     if (session == null) return;
+    // The adopted tunnel is the one that was proven at connect; the health
+    // monitor keeps checking that it still carries traffic.
+    pqSealedPskProven.value = session.sealedPsk && !session.killSwitchActive;
     mode.value = session.mode;
     _confirmedTransport = session.transport;
     activeTransport.value = session.transport;
@@ -493,6 +514,7 @@ class VpnController extends GetxController {
     activeTransport.value = null;
     await _deleteStoredSecret(_kWgPrivate);
     await _deleteStoredSecret(_kWgPublic);
+    await PqServices.psks.deleteAll();
     await VpnSessionStore.clear();
   }
 
@@ -524,6 +546,19 @@ class VpnController extends GetxController {
     }
     if (providedBundle == null && _provision == null) {
       error.value = 'VPN provisioning is not configured';
+      return;
+    }
+    // An imported config never went through the gateway, so it carries no
+    // sealed PSK. A workspace that requires one blocks it (V3).
+    if (providedBundle != null &&
+        PqServices.policy.policy.value.isRequired &&
+        !providedBundle.installsSealedPsk) {
+      pqBlockedReason.value = PqReason.pqUnavailable;
+      error.value =
+          'Your workspace requires a post-quantum tunnel; imported configs cannot provide one';
+      if (!isConnected && !killSwitchBlocking.value) {
+        stage.value = VpnStage.error;
+      }
       return;
     }
     // Only a user who was already protected (switching nodes, or behind the
@@ -577,6 +612,8 @@ class VpnController extends GetxController {
     killSwitchEngaging.value = false;
     selectedNode.value = target;
     error.value = null;
+    pqSealedPskProven.value = false;
+    pqBlockedReason.value = null;
     stage.value = VpnStage.connecting;
 
     try {
@@ -641,7 +678,13 @@ class VpnController extends GetxController {
                 nodeId: target.id,
                 wgPublicKey: wgKeys!.public,
               );
-              if (fresh != null && fresh.hasStealth) bundle = fresh;
+              // Keep the PSK this device holds only if the refreshed bundle
+              // is for the same kind of peer.
+              if (fresh != null &&
+                  fresh.hasStealth &&
+                  fresh.isSealed == bundle.isSealed) {
+                bundle = fresh.withLocalPsk(bundle.localPsk);
+              }
             } catch (e) {
               debugPrint('[VPN] stealth bundle refresh failed: $e');
             }
@@ -690,6 +733,7 @@ class VpnController extends GetxController {
                 resolvedHosts: resolvedHosts,
               );
               activeTransport.value = t;
+              pqSealedPskProven.value = false;
               final srv = bundle.serverPublicKey;
               final srvShort = srv.length > 8 ? '${srv.substring(0, 8)}…' : srv;
               debugPrint(
@@ -750,6 +794,7 @@ class VpnController extends GetxController {
                     transport: t,
                     mode: mode.value,
                     profileName: 'Erebrus · ${target.name}',
+                    sealedPsk: bundle.installsSealedPsk,
                   );
                 });
                 if (generation != _generation) return;
@@ -778,6 +823,12 @@ class VpnController extends GetxController {
                 }
                 _wasConnected = true;
                 tunnelHealthy.value = true;
+                // Egress went through the WireGuard endpoint (route final),
+                // which needs a completed handshake with this config's PSK.
+                pqSealedPskProven.value = bundle.installsSealedPsk;
+                if (bundle.installsSealedPsk) {
+                  debugPrint('[PQ] ${VpnPqLabel.pqPsk.wire} on ${target.name}');
+                }
                 _confirmedTransport = t;
                 activeTransport.value = t;
                 stage.value = VpnStage.connected;
@@ -819,6 +870,22 @@ class VpnController extends GetxController {
           stage.value = VpnStage.error;
           // One full pass is the verdict: re-running every transport only
           // keeps the device behind a tunnel that carries nothing.
+          break;
+        } on PqBlockedException catch (e) {
+          if (generation != _generation) return;
+          // Policy or capability refused a PQ tunnel: no fallback to a tunnel
+          // without the PSK (V3).
+          debugPrint('[PQ] ${VpnPqLabel.blocked.wire} · ${e.reason}');
+          _wasConnected = false;
+          if (_cancelRequested) {
+            await _finishCancelled();
+            return;
+          }
+          _confirmedTransport = null;
+          activeTransport.value = null;
+          pqBlockedReason.value = e.reason;
+          error.value = e.message;
+          stage.value = VpnStage.error;
           break;
         } on GatewayException catch (e) {
           if (generation != _generation) return;
@@ -923,6 +990,8 @@ class VpnController extends GetxController {
     _confirmedTransport = null;
     activeTransport.value = null;
     error.value = null;
+    pqSealedPskProven.value = false;
+    pqBlockedReason.value = null;
     egressIp.value = null;
     egressIpLoading.value = false;
     stage.value = VpnStage.disconnecting;
@@ -1393,6 +1462,11 @@ class VpnController extends GetxController {
   }
 
   Future<void> _rotateWgKeys() async {
+    // PSKs belong to the old key's peers, which are being replaced.
+    final oldPublic = await _readStoredSecret(_kWgPublic);
+    if (oldPublic != null && oldPublic.isNotEmpty) {
+      await PqServices.psks.deleteForClientKey(oldPublic);
+    }
     await _deleteStoredSecret(_kWgPrivate);
     await _deleteStoredSecret(_kWgPublic);
     final keys = await _engine.generateWireGuardKeyPair();

@@ -60,6 +60,28 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+
+  # The Erebrus Quantum bridge (SealPSK, Drop file sealing). Go 1.26 matches
+  # the libbox builds that bind it.
+  bridge:
+    needs: gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GOTOOLCHAIN: local
+    defaults:
+      run:
+        working-directory: native/erebruspq
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: native/erebruspq/go.sum
+      - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go test -race ./...
+
   build-apple:
     name: Build ${{ matrix.platform }} (unsigned)
     needs: verify
@@ -125,6 +147,22 @@ jobs:
           go install golang.org/x/mobile/cmd/gobind@v0.0.0-20260611195102-4dd8f1dbf5d2
           export PATH="$(go env GOPATH)/bin:${PATH}"
           ./scripts/build-libbox-${{ matrix.platform }}.sh
+
+      # Runner links its own small Go library for SealPSK (libbox lives only
+      # in the tunnel extension).
+      - name: Restore Erebruspq
+        id: erebruspq
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.platform }}/Frameworks/Erebruspq.xcframework
+          key: erebruspq-${{ matrix.platform }}-go1.26-${{ hashFiles('native/erebruspq/**', 'scripts/libbox-common.sh', 'scripts/build-erebruspq-apple.sh') }}
+
+      - name: Build Erebruspq
+        if: steps.erebruspq.outputs.cache-hit != 'true'
+        run: |
+          go install golang.org/x/mobile/cmd/gobind@v0.0.0-20260611195102-4dd8f1dbf5d2
+          export PATH="$(go env GOPATH)/bin:${PATH}"
+          ./scripts/build-erebruspq-apple.sh ${{ matrix.platform }}
 
       - run: cp .env.example .env
       - run: flutter pub get

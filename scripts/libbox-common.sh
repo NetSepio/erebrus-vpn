@@ -14,6 +14,12 @@ export GOMOBILE_VERSION="${GOMOBILE_VERSION:-v0.0.0-20260611195102-4dd8f1dbf5d2}
 # REALITY + QUIC (Hysteria2) + uTLS + gvisor tun + wireguard endpoint.
 export LIBBOX_TAGS="${LIBBOX_TAGS:-with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api}"
 
+# Erebrus Quantum bridge (SealPSK and the Drop file functions). It needs
+# Go 1.25+ (filippo.io/age v1.3.2), and sing-box v1.11.15 links only up to
+# Go 1.26, so builds that include it need Go 1.25 or 1.26.
+export EREBRUSPQ_PKG="github.com/NetSepio/erebrus-vpn/native/erebruspq"
+export EREBRUSPQ_DIR="${ROOT_DIR}/native/erebruspq"
+
 ensure_gomobile() {
   command -v gomobile >/dev/null 2>&1 || {
     echo "installing gomobile ${GOMOBILE_VERSION}…"
@@ -38,4 +44,18 @@ prepare_singbox_source() {
          "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
   # No `gomobile init`: it only builds OpenAL (unused here) and runs
   # `go install gobind@latest`, which replaces the pinned gobind above.
+}
+
+# Add the Erebrus Quantum bridge to the sing-box module in the current
+# directory, so one gomobile bind yields one Go runtime holding both packages.
+# Android needs this: the VPN service and the Flutter activity share a process,
+# and two gomobile libraries cannot be loaded side by side.
+add_erebruspq_module() {
+  go mod edit \
+    -require="${EREBRUSPQ_PKG}@v0.0.0" \
+    -replace="${EREBRUSPQ_PKG}=${EREBRUSPQ_DIR}"
+  go get "filippo.io/age@$(cd "${EREBRUSPQ_DIR}" && go list -m -f '{{.Version}}' filippo.io/age)"
+  # Resolve the merged module graph now, so a conflict fails here with a
+  # clear message rather than inside gomobile.
+  go list -mod=mod -tags "${LIBBOX_TAGS}" -deps ./experimental/libbox "${EREBRUSPQ_PKG}" >/dev/null
 }

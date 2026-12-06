@@ -1,3 +1,6 @@
+#if canImport(Erebruspq)
+import Erebruspq
+#endif
 import CryptoKit
 import Flutter
 import UIKit
@@ -61,6 +64,8 @@ final class SingboxBridge {
         result(self.stage)
       case "genWgKeys":
         result(self.generateWireGuardKeyPair())
+      case "sealPsk":
+        self.sealPsk(call.arguments as? [String: Any], result: result)
       case "setAppProxy", "clearAppProxy":
         // WKWebView on iOS has no supported per-app proxy override equivalent
         // to Android's WebView proxy API. Its traffic is already carried by the
@@ -119,6 +124,35 @@ final class SingboxBridge {
     } else {
       DispatchQueue.main.async(execute: action)
     }
+  }
+
+  /// Seals a fresh WireGuard PSK to the node's signed age hybrid recipient
+  /// (erebruspq.SealPSK). The PSK is returned to Dart once and never logged;
+  /// the Go error text is fixed and carries no key material. Without the
+  /// Erebruspq framework linked (scripts/setup-runner-erebruspq.rb) this
+  /// reports SEAL_UNAVAILABLE and the app stays classical.
+  private func sealPsk(_ args: [String: Any]?, result: @escaping FlutterResult) {
+    #if canImport(Erebruspq)
+    func arg(_ name: String) -> String { args?[name] as? String ?? "" }
+    let nodeId = arg("nodeId")
+    let nodeWgPublicKey = arg("nodeWgPublicKey")
+    let clientWgPublicKey = arg("clientWgPublicKey")
+    let recipient = arg("pskRecipient")
+    let signature = arg("pskRecipientSig")
+    DispatchQueue.global(qos: .userInitiated).async {
+      var error: NSError?
+      let sealed = ErebruspqSealPSK(nodeId, nodeWgPublicKey, clientWgPublicKey, recipient, signature, &error)
+      DispatchQueue.main.async {
+        if let sealed, error == nil {
+          result(["psk": sealed.psk, "sealed": sealed.sealed])
+        } else {
+          result(FlutterError(code: "SEAL_FAILED", message: error?.localizedDescription ?? "sealing failed", details: nil))
+        }
+      }
+    }
+    #else
+    result(FlutterError(code: "SEAL_UNAVAILABLE", message: "Erebruspq is not linked into this build", details: nil))
+    #endif
   }
 
   private func generateWireGuardKeyPair() -> [String: String] {

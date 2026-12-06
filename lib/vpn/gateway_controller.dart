@@ -5,6 +5,9 @@ import 'package:get/get.dart';
 
 import '../auth/wallet_auth_controller.dart';
 import 'credential_cache.dart';
+import 'pq/pq_feature_flags.dart';
+import 'pq/pq_services.dart';
+import 'pq/sealed_provisioner.dart';
 import 'gateway_client.dart';
 import 'vpn_controller.dart';
 import 'vpn_models.dart';
@@ -85,15 +88,23 @@ class GatewayController extends GetxController {
 
   void _wireProvisioner() {
     final vpn = Get.find<VpnController>();
+    final sealed = SealedPskProvisioner(
+      gateway: _client,
+      seal: PqServices.sealer.seal,
+      pskStore: PqServices.psks,
+      sealingEnabled: () => PqFeatureFlags.sealedPskEnabled,
+      policy: () => PqServices.policy.policy.value,
+    );
     vpn.provisioner =
         ({
           required VpnNode node,
           required String wgPublicKey,
           required String name,
         }) async {
+          await _refreshQuantumPolicy();
           try {
-            final bundle = await _client.provisionClient(
-              nodeId: node.id,
+            final bundle = await sealed.provision(
+              node: node,
               wgPublicKey: wgPublicKey,
               name: name,
             );
@@ -107,8 +118,12 @@ class GatewayController extends GetxController {
             // Authentication and connected-device admission failures are
             // authoritative; cached credentials must not bypass either.
             if (e.blocksProvisioningFallback) rethrow;
-            final cached = await _bundleCache.read(
-              nodeId: node.id,
+            final cached = await _usableOffline(
+              await _bundleCache.read(
+                nodeId: node.id,
+                wgPublicKey: wgPublicKey,
+              ),
+              node: node,
               wgPublicKey: wgPublicKey,
             );
             if (cached != null && cached.hasWireGuard && cached.hasStealth) {
@@ -117,8 +132,12 @@ class GatewayController extends GetxController {
               );
               return cached;
             }
-            final reused = await _client.fetchExistingClientBundle(
-              nodeId: node.id,
+            final reused = await _usableOffline(
+              await _client.fetchExistingClientBundle(
+                nodeId: node.id,
+                wgPublicKey: wgPublicKey,
+              ),
+              node: node,
               wgPublicKey: wgPublicKey,
             );
             if (reused != null) {
@@ -135,6 +154,40 @@ class GatewayController extends GetxController {
             rethrow;
           }
         };
+  }
+
+  /// Refreshes the workspace quantum policy before provisioning. A failure
+  /// keeps the cached policy in force (POLICY_STALE).
+  Future<void> _refreshQuantumPolicy() async {
+    if (!Get.isRegistered<WalletAuthController>()) return;
+    final auth = Get.find<WalletAuthController>();
+    if (!auth.isAuthenticated) return;
+    await PqServices.policy.refresh(auth.fetchQuantumPolicy);
+  }
+
+  /// A bundle found while the gateway failed, made usable: a sealed peer
+  /// needs the PSK this device holds, and under `required` only a sealed one
+  /// will do. Null when it cannot be used.
+  Future<CredentialBundle?> _usableOffline(
+    CredentialBundle? bundle, {
+    required VpnNode node,
+    required String wgPublicKey,
+  }) async {
+    if (bundle == null) return null;
+    var usable = bundle;
+    if (bundle.isSealed) {
+      final psk = await PqServices.psks.read(
+        nodeId: node.id,
+        wgPublicKey: wgPublicKey,
+      );
+      if (psk == null) return null;
+      usable = bundle.withLocalPsk(psk);
+    }
+    if (PqServices.policy.policy.value.isRequired &&
+        !usable.installsSealedPsk) {
+      return null;
+    }
+    return usable;
   }
 
   /// Fetches the live node registry (public pool + the caller's org nodes).

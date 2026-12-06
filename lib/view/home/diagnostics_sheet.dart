@@ -6,6 +6,8 @@ import '../../settings/app_settings_controller.dart';
 import '../../theme/app_theme.dart';
 import '../../vpn/vpn_controller.dart';
 import '../../vpn/vpn_models.dart';
+import '../../vpn/pq/pq_models.dart';
+import '../../vpn/pq/pq_services.dart';
 import 'connect_dial.dart' show fmtData, VpnSafetyStatus, vpnSafetyStatus;
 import 'node_display.dart';
 import 'sheet_chrome.dart';
@@ -152,12 +154,28 @@ class _DiagnosticsSheet extends StatelessWidget {
                         : AppColors.textSecondary,
                   ),
                 ),
+                _DiagRowWidget(row: _quantumRow(vpn)),
               ],
             );
           }),
         ),
       ],
     );
+  }
+
+  /// The C4 label and C5 reason, exactly as the contract spells them.
+  _DiagRow _quantumRow(VpnController vpn) {
+    final label = vpn.pqLabel;
+    final parts = <String>[
+      label.wire,
+      if (vpn.pqBlockedReason.value != null) vpn.pqBlockedReason.value!,
+      if (PqServices.policy.stale.value) PqReason.policyStale,
+    ];
+    return _DiagRow.text('Quantum', parts.join(' · '), switch (label) {
+      VpnPqLabel.pqPsk => AppColors.success,
+      VpnPqLabel.blocked => AppColors.danger,
+      VpnPqLabel.classical => AppColors.textSecondary,
+    });
   }
 
   String _rate(int bps) {

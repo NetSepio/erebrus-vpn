@@ -19,11 +19,15 @@ import 'view/auth/reown_host.dart';
 import 'view/root_view.dart';
 import 'view/browser/browser_controller.dart';
 import 'vpn/gateway_controller.dart';
+import 'vpn/pq/pq_services.dart';
 import 'vpn/vpn_controller.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await RuntimeConfig.load();
+  // The cached workspace quantum policy is in force from the first frame;
+  // the gateway refreshes it before every provisioning.
+  await PqServices.policy.load();
   DeepLinkHandler.initListener();
   if (PlatformCapabilities.isMobile) {
     await SystemChrome.setPreferredOrientations([

@@ -188,9 +188,19 @@ ensure_android_signing() {
 }
 
 ensure_libbox_android() {
+  # An aar built before the Erebrus Quantum bridge lacks the erebruspq classes
+  # MainActivity calls, so it is rebuilt rather than reused.
   if [[ -f android/app/libs/libbox.aar ]]; then
-    ok "libbox.aar present"
-    return
+    local jar
+    jar="$(mktemp)"
+    unzip -p android/app/libs/libbox.aar classes.jar > "${jar}" 2>/dev/null || true
+    if unzip -l "${jar}" 2>/dev/null | grep -q 'io/nekohasekai/libbox/erebruspq/'; then
+      rm -f "${jar}"
+      ok "libbox.aar present (with erebruspq)"
+      return
+    fi
+    rm -f "${jar}"
+    info "libbox.aar predates the erebruspq bridge; rebuilding"
   fi
   [[ "${SKIP_LIBBOX}" -eq 0 ]] || die "android/app/libs/libbox.aar missing and --skip-libbox set"
   info "Building Android libbox.aar…"
@@ -251,12 +261,23 @@ ensure_libbox_ios() {
   ./scripts/build-libbox-ios.sh
 }
 
+ensure_erebruspq() {
+  local p="$1"
+  if [[ ! -d "${p}/Frameworks/Erebruspq.xcframework" ]]; then
+    [[ "${SKIP_LIBBOX}" -eq 0 ]] || die "${p}/Frameworks/Erebruspq.xcframework missing and --skip-libbox set"
+    info "Building ${p} Erebruspq.xcframework…"
+    ./scripts/build-erebruspq-apple.sh "${p}"
+  fi
+  ruby scripts/setup-runner-erebruspq.rb "${p}"
+}
+
 build_ios() {
   [[ "$(host_os)" == "macos" ]] || die "iOS builds require macOS + Xcode"
 
   info "iOS IPA (App Store / TestFlight)"
   require_cmd xcodebuild
   ensure_libbox_ios
+  ensure_erebruspq ios
 
   if [[ -f scripts/setup-ios-tunnel.rb ]]; then
     info "Ensuring ErebrusTunnel target is wired"
@@ -346,6 +367,7 @@ build_macos() {
   require_cmd xcodebuild
   ensure_libbox_macos
   ruby scripts/setup-macos-tunnel.rb || warn "setup-macos-tunnel.rb returned non-zero"
+  ensure_erebruspq macos
 
   python3 scripts/generate-desktop-assets.py
   local define_args

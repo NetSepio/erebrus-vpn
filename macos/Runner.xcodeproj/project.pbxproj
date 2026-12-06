@@ -41,6 +41,7 @@
 		ERE1B0112F3A4B5C6D7E8F01 /* SingboxPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = ERE1B0012F3A4B5C6D7E8F01 /* SingboxPlugin.swift */; };
 		ERE1B0122F3A4B5C6D7E8F02 /* TunnelManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = ERE1B0022F3A4B5C6D7E8F02 /* TunnelManager.swift */; };
 		ERE1B0132F3A4B5C6D7E8F03 /* TunnelConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = ERE1B0032F3A4B5C6D7E8F03 /* TunnelConstants.swift */; };
+		F54F7F14ED900A6F4FA185CC /* Erebruspq.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 57460D5A05F0C412B5702D7F /* Erebruspq.xcframework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -112,6 +113,7 @@
 		33E51914231749380026EE4D /* Release.entitlements */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.entitlements; path = Release.entitlements; sourceTree = "<group>"; };
 		33E5194F232828860026EE4D /* AppInfo.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = AppInfo.xcconfig; sourceTree = "<group>"; };
 		4B2D8CB66EECB43D055B8056 /* ErebrusTunnel.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = ErebrusTunnel.entitlements; sourceTree = "<group>"; };
+		57460D5A05F0C412B5702D7F /* Erebruspq.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = wrapper.xcframework; name = Erebruspq.xcframework; path = Frameworks/Erebruspq.xcframework; sourceTree = SOURCE_ROOT; };
 		6FC0F397070E837A56DB5BA3 /* Libbox.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = wrapper.xcframework; name = Libbox.xcframework; path = Frameworks/Libbox.xcframework; sourceTree = SOURCE_ROOT; };
 		716982F5C2D1DF125ED67D42 /* Pods-RunnerTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.debug.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.debug.xcconfig"; sourceTree = "<group>"; };
 		79CFF1A0286D545112D4CD98 /* ExtensionPlatformInterface.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ExtensionPlatformInterface.swift; sourceTree = "<group>"; };
@@ -147,6 +149,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				67909911BD04B02A9F727E95 /* Pods_Runner.framework in Frameworks */,
+				F54F7F14ED900A6F4FA185CC /* Erebruspq.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -281,6 +284,7 @@
 			isa = PBXGroup;
 			children = (
 				6FC0F397070E837A56DB5BA3 /* Libbox.xcframework */,
+				57460D5A05F0C412B5702D7F /* Erebruspq.xcframework */,
 			);
 			name = NativeFrameworks;
 			sourceTree = "<group>";
@@ -765,6 +769,10 @@
 				CURRENT_PROJECT_VERSION = 7;
 				DEVELOPMENT_TEAM = 76KW3AMAW5;
 				ENABLE_HARDENED_RUNTIME = YES;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks",
+				);
 				INFOPLIST_FILE = Runner/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Erebrus VPN";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -902,6 +910,10 @@
 				CURRENT_PROJECT_VERSION = 7;
 				DEVELOPMENT_TEAM = 76KW3AMAW5;
 				ENABLE_HARDENED_RUNTIME = YES;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks",
+				);
 				INFOPLIST_FILE = Runner/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Erebrus VPN";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -927,6 +939,10 @@
 				CURRENT_PROJECT_VERSION = 7;
 				DEVELOPMENT_TEAM = 76KW3AMAW5;
 				ENABLE_HARDENED_RUNTIME = YES;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks",
+				);
 				INFOPLIST_FILE = Runner/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Erebrus VPN";
 				LD_RUNPATH_SEARCH_PATHS = (

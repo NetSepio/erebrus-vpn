@@ -15,6 +15,7 @@ class VpnSessionStore {
     required ConnectMode mode,
     required String profileName,
     bool killSwitchActive = false,
+    bool sealedPsk = false,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
@@ -30,6 +31,8 @@ class VpnSessionStore {
         'mode': mode.name,
         'profile_name': profileName,
         'kill_switch_active': killSwitchActive,
+        // Whether the running config installed a sealed PSK (no key here).
+        'sealed_psk': sealedPsk,
         'saved_at': DateTime.now().toUtc().toIso8601String(),
       }),
     );
@@ -67,6 +70,7 @@ class VpnSessionSnapshot {
     required this.profileName,
     required this.killSwitchActive,
     required this.savedAt,
+    this.sealedPsk = false,
   });
 
   final String nodeId;
@@ -80,6 +84,9 @@ class VpnSessionSnapshot {
   final String profileName;
   final bool killSwitchActive;
   final DateTime? savedAt;
+
+  /// The running tunnel's config installed a sealed PSK.
+  final bool sealedPsk;
 
   VpnNode toNode() => VpnNode(
         id: nodeId,
@@ -116,6 +123,7 @@ class VpnSessionSnapshot {
       profileName: (j['profile_name'] ?? '').toString(),
       killSwitchActive: j['kill_switch_active'] == true,
       savedAt: DateTime.tryParse((j['saved_at'] ?? '').toString()),
+      sealedPsk: j['sealed_psk'] == true,
     );
   }
 }

@@ -21,6 +21,8 @@ import 'rank_summary.dart';
 import 'referral_summary.dart';
 import 'social_login.dart';
 import 'user_profile.dart';
+import '../vpn/pq/pq_models.dart';
+import '../vpn/pq/pq_services.dart';
 import '../platform/platform_capabilities.dart';
 import 'solana_mobile_wallet.dart';
 import '../vpn/gateway_controller.dart';
@@ -942,6 +944,9 @@ class WalletAuthController extends GetxController with WidgetsBindingObserver {
     try {
       final profile = await _authClient.fetchProfile(token);
       _applyProfile(profile);
+      // Only the GET profile is authoritative for the policy: other
+      // responses that carry a profile may omit it.
+      await PqServices.policy.apply(profile.quantumPolicy);
     } on AuthException catch (e) {
       profileError.value = e.message;
     } catch (e) {
@@ -949,6 +954,18 @@ class WalletAuthController extends GetxController with WidgetsBindingObserver {
     } finally {
       isLoadingProfile.value = false;
     }
+  }
+
+  /// Fetches the profile for its workspace quantum policy. Throws when the
+  /// gateway cannot be reached, so the caller keeps the cached policy.
+  Future<QuantumPolicy?> fetchQuantumPolicy() async {
+    final token = _token;
+    if (token == null || token.isEmpty) {
+      throw StateError('not signed in');
+    }
+    final profile = await _authClient.fetchProfile(token);
+    _applyProfile(profile);
+    return profile.quantumPolicy;
   }
 
   Future<void> updateDisplayName(String name) async {
