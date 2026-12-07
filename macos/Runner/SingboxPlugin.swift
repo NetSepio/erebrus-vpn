@@ -59,6 +59,17 @@ final class SingboxBridge {
                     await TunnelManager.shared.stop()
                     self.complete(result, with: nil)
                 }
+            case "activeTunnelKind":
+                Task { self.complete(result, with: await TunnelManager.shared.activeTunnelKind()) }
+            case "setQuantumRequired":
+                guard let required = (call.arguments as? [String: Any])?["required"] as? Bool,
+                      let defaults = UserDefaults(suiteName: TunnelConstants.appGroup) else {
+                    result(FlutterError(code: "POLICY", message: "Cannot save tunnel policy", details: nil))
+                    return
+                }
+                defaults.set(required, forKey: TunnelConfiguration.policyKey)
+                let stored = defaults.object(forKey: TunnelConfiguration.policyKey) as? Bool
+                result(defaults.synchronize() && stored == required)
             case "stage":
                 result(self.stage)
             case "genWgKeys":
@@ -78,8 +89,12 @@ final class SingboxBridge {
                 }
             case "clearConfiguration":
                 Task {
-                    await TunnelManager.shared.clearConfiguration()
-                    self.complete(result, with: true)
+                    do {
+                        try await TunnelManager.shared.clearConfiguration()
+                        self.complete(result, with: true)
+                    } catch {
+                        self.complete(result, with: FlutterError(code: "CLEAR", message: "Cannot clear saved tunnel", details: nil))
+                    }
                 }
             case "lastError":
                 Task {

@@ -83,16 +83,28 @@ class VpnController extends GetxController {
     return result;
   }
 
+  String? _sealedProbeTag;
+  Object _probeInstallation = Object();
+  bool _startingClassical = false;
+  Worker? _policyWorker;
+
   Future<String?> _fetchEgress() async {
+    final tag = _sealedProbeTag;
+    final installation = _probeInstallation;
     try {
       if (!await _engine.verifyConnection()) return null;
+      if (tag != null && await _engine.activeTunnelKind() != tag) return null;
       final ip =
           await (egressProbe?.call() ??
               EgressIpProbe.fetch(
                 timeout: const Duration(seconds: 6),
-                useTunnelProxy: PlatformCapabilities.usesDesktopVpnRunner,
+                installation: installation,
+                proxy: tag != null || PlatformCapabilities.usesDesktopVpnRunner
+                    ? '${SingboxConfigBuilder.localProxyHost}:${SingboxConfigBuilder.localProxyPort}' : null,
               ));
-      return await _engine.verifyConnection() ? ip : null;
+      if (installation != _probeInstallation || !await _engine.verifyConnection()) return null;
+      if (tag != null && await _engine.activeTunnelKind() != tag) return null;
+      return installation == _probeInstallation ? ip : null;
     } catch (_) {
       return null;
     }
@@ -173,6 +185,7 @@ class VpnController extends GetxController {
   bool get isConnected => stage.value == VpnStage.connected;
   bool get isProtected =>
       isConnected &&
+      (!PqServices.policy.policy.value.isRequired || pqSealedPskProven.value) &&
       tunnelHealthy.value &&
       !killSwitchEngaging.value &&
       !killSwitchBlocking.value;
@@ -220,6 +233,12 @@ class VpnController extends GetxController {
   @override
   void onInit() {
     super.onInit();
+    _policyWorker = ever<QuantumPolicy>(PqServices.policy.policy, (policy) {
+      if (policy.isRequired &&
+          (_startingClassical || (isConnected && _sealedProbeTag == null))) {
+        unawaited(_stopForRequiredPolicy());
+      }
+    });
     // Health monitoring follows the UI stage regardless of which path set it
     // (engine event, connect() success, or syncWithNative()).
     _healthWorker = ever<VpnStage>(stage, (s) {
@@ -243,6 +262,7 @@ class VpnController extends GetxController {
         ++_terminalRevision;
         if (isConnected || killSwitchBlocking.value) {
           final wasBlocking = killSwitchBlocking.value;
+          _blockIfRequired();
           killSwitchBlocking.value = false;
           tunnelHealthy.value = false;
           stage.value = VpnStage.error;
@@ -393,6 +413,23 @@ class VpnController extends GetxController {
         }
         return;
       }
+      String? liveTag;
+      String? liveKind;
+      if (native == VpnStage.connected) {
+        liveKind = await _readLiveKind();
+        if (generation != _generation) return;
+        if (liveKind != null &&
+            liveKind.startsWith(SingboxConfigBuilder.sealedProbePrefix)) {
+          liveTag = liveKind;
+        }
+        // An unreadable kind is left unverified. Stopping on a timeout would
+        // tear down a sealed tunnel and engage the kill switch.
+        if (PqServices.policy.policy.value.isRequired &&
+            _explicitlyUnsealed(liveKind)) {
+          await _stopForRequiredPolicy();
+          return;
+        }
+      }
       final verifiedConnection =
           native == VpnStage.connected &&
           await _engine.verifyConnection().catchError((_) => false);
@@ -409,6 +446,17 @@ class VpnController extends GetxController {
         return;
       }
       if (verifiedConnection) {
+        if (PqServices.policy.policy.value.isRequired &&
+            _explicitlyUnsealed(liveKind)) {
+          await _stopForRequiredPolicy();
+          return;
+        }
+        if (liveTag != _sealedProbeTag || !isConnected) {
+          _probeInstallation = Object();
+          pqSealedPskProven.value = false;
+        }
+        _sealedProbeTag = liveTag;
+        _sealedPskAwaitingProbe = liveTag != null && !pqSealedPskProven.value;
         _wasConnected = true;
         _userDisconnecting = false;
         killSwitchBlocking.value = false;
@@ -466,11 +514,7 @@ class VpnController extends GetxController {
 
   void _applySession(VpnSessionSnapshot? session) {
     if (session == null) return;
-    // The saved flag says this config installed a sealed PSK, not that the
-    // tunnel carries traffic now: prove it again with the next egress probe.
-    pqSealedPskProven.value = false;
-    _sealedPskAwaitingProbe = session.sealedPsk && !session.killSwitchActive;
-    pqBlockedReason.value = null;
+    if (!session.killSwitchActive) pqBlockedReason.value = null;
     mode.value = session.mode;
     _confirmedTransport = session.transport;
     activeTransport.value = session.transport;
@@ -508,6 +552,7 @@ class VpnController extends GetxController {
     ++_generation;
     _stageSub?.cancel();
     _statsSub?.cancel();
+    _policyWorker?.dispose();
     _healthWorker?.dispose();
     _healthTimer?.cancel();
     _blockingWorker?.dispose();
@@ -624,6 +669,9 @@ class VpnController extends GetxController {
     _preserveProxy = true;
     _userDisconnecting = false;
     _connectInProgress = true;
+    _startingClassical = false;
+    _sealedProbeTag = null;
+    _probeInstallation = Object();
     _cancelRequested = false;
     _wasConnected = false;
     _blockRecoveryUsed = false;
@@ -705,6 +753,12 @@ class VpnController extends GetxController {
                   fresh.isSealed == bundle.isSealed) {
                 bundle = fresh.withLocalPsk(bundle.localPsk);
               }
+            } on GatewayException catch (e) {
+              if (e.code == PqReason.sealedRequired) {
+                throw PqBlockedException(PqReason.sealedRequired, e.message);
+              }
+              if (e.blocksProvisioningFallback) rethrow;
+              debugPrint('[VPN] stealth bundle refresh failed: $e');
             } catch (e) {
               debugPrint('[VPN] stealth bundle refresh failed: $e');
             }
@@ -742,6 +796,9 @@ class VpnController extends GetxController {
               if (i > 0) await _ensureTunnelStopped();
               if (generation != _generation) return;
               if (_cancelRequested) break;
+              if (!bundle.installsSealedPsk && PqServices.policy.policy.value.isRequired) {
+                throw const PqBlockedException(PqReason.pqUnavailable, 'Your workspace requires a sealed WireGuard key');
+              }
               stage.value = VpnStage.connecting;
               final config = SingboxConfigBuilder.build(
                 bundle: bundle,
@@ -752,6 +809,10 @@ class VpnController extends GetxController {
                 useSystemTunnel: !PlatformCapabilities.usesDesktopVpnRunner,
                 resolvedHosts: resolvedHosts,
               );
+              _startingClassical = !bundle.installsSealedPsk;
+              _probeInstallation = Object();
+              _sealedProbeTag = bundle.installsSealedPsk ?
+                  (config['inbounds'] as List).last['tag'] as String : null;
               activeTransport.value = t;
               pqSealedPskProven.value = false;
               _sealedPskAwaitingProbe = false;
@@ -815,7 +876,6 @@ class VpnController extends GetxController {
                     transport: t,
                     mode: mode.value,
                     profileName: 'Erebrus · ${target.name}',
-                    sealedPsk: bundle.installsSealedPsk,
                   );
                 });
                 if (generation != _generation) return;
@@ -863,6 +923,8 @@ class VpnController extends GetxController {
                 );
                 return;
               }
+            } on PqBlockedException {
+              rethrow;
             } catch (e) {
               debugPrint('[VPN] transport ${t.label} failed: $e');
             }
@@ -960,6 +1022,7 @@ class VpnController extends GetxController {
           : null;
       if (generation == _generation || _cancelRequested) {
         _connectInProgress = false;
+        _startingClassical = false;
       }
       if (generation == _generation && stage.value == VpnStage.error) {
         debugPrint('[VPN] connect failed: ${error.value}');
@@ -1004,6 +1067,9 @@ class VpnController extends GetxController {
   Future<void> disconnect() async {
     final generation = ++_generation;
     _userDisconnecting = true;
+    _startingClassical = false;
+    _sealedProbeTag = null;
+    _probeInstallation = Object();
     // Also aborts any connect() still running its transport loop.
     _cancelRequested = true;
     _preserveProxy = false;
@@ -1131,8 +1197,43 @@ class VpnController extends GetxController {
       activeTransport.value = null;
       _blockIfRequired();
       error.value = 'Connection health could not be verified';
-      if (_killSwitchEnabled) unawaited(_engageKillSwitch());
+      if (PqServices.policy.policy.value.isRequired) {
+        unawaited(_stopForRequiredPolicy());
+      } else if (_killSwitchEnabled) {
+        unawaited(_engageKillSwitch());
+      }
     }
+  }
+
+  /// Reads the running tunnel's kind. A null reply is retried: one timeout
+  /// must not be treated as a classical tunnel.
+  Future<String?> _readLiveKind() async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final kind = await _engine.activeTunnelKind();
+      if (kind != null && kind.isNotEmpty) return kind;
+      if (attempt < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+    }
+    return null;
+  }
+
+  bool _explicitlyUnsealed(String? kind) =>
+      kind == SingboxConfigBuilder.localMixedInboundTag || kind == 'block';
+
+  Future<void> _stopForRequiredPolicy() async {
+    final wasProtected = isConnected || _wasConnected || _syncingNative;
+    final generation = _generation + 1;
+    final stopping = disconnect();
+    pqBlockedReason.value = PqReason.pqUnavailable;
+    await stopping;
+    if (generation != _generation) return;
+    // A policy change can interrupt an in-flight connect. Its generation has
+    // been invalidated and must never re-enable its profile.
+    _connectInProgress = false;
+    stage.value = VpnStage.error;
+    if (error.value == null) error.value = 'Your workspace requires a sealed WireGuard key';
+    if (wasProtected && _killSwitchEnabled) await _engageKillSwitch();
   }
 
   /// Under `required`, a tunnel that came up but carried no traffic is a

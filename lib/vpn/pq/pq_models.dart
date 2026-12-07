@@ -83,13 +83,13 @@ class NodePqCapability {
     Map<String, dynamic>? capabilities,
     Map<String, dynamic>? endpoints,
   ) {
-    final pq = (capabilities?['pq'] as Map?)?.cast<String, dynamic>();
-    if (pq == null) return null;
+    final pq = capabilities?['pq'];
+    if (pq is! Map || pq['v'] is! int) return null;
     final recipient = (pq['psk_recipient'] ?? '').toString();
     if (recipient.isEmpty) return null;
     final wg = (endpoints?['wireguard'] as Map?)?.cast<String, dynamic>();
     return NodePqCapability(
-      version: (pq['v'] as num?)?.toInt() ?? 0,
+      version: pq['v'] as int,
       pskRecipient: recipient,
       pskRecipientSig: (pq['psk_recipient_sig'] ?? '').toString(),
       // Verbatim: the node signed this exact string.

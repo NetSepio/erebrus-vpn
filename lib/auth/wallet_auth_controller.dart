@@ -948,8 +948,10 @@ class WalletAuthController extends GetxController with WidgetsBindingObserver {
       // responses that carry a profile may omit it.
       await PqServices.policy.apply(profile.quantumPolicy);
     } on AuthException catch (e) {
+      PqServices.policy.stale.value = true;
       profileError.value = e.message;
     } catch (e) {
+      PqServices.policy.stale.value = true;
       profileError.value = e.toString();
     } finally {
       isLoadingProfile.value = false;

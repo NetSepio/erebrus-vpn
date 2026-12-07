@@ -72,6 +72,12 @@ class SingboxDesktopRunner {
   StreamSubscription<VpnStats>? _statsSub;
   String? _lastError;
   String? _clashApiSecret;
+  String? _inboundTag;
+
+  /// The running config's inbound tag: `sealed-wg-…`, `mixed-in`, or `block`.
+  /// Null when no process is up, so a sealed desktop tunnel can be proven.
+  String? get activeInboundTag =>
+      hasRunningProcess ? _inboundTag : null;
 
   Stream<VpnStage> get onStage => _stageCtrl.stream;
   Stream<VpnStats> get onStats => _statsPoller.stream;
@@ -174,6 +180,7 @@ class SingboxDesktopRunner {
       _lastError = null;
       _routingReady = false;
       _blockingConfig = _configBlocks(configJson);
+      _inboundTag = _inboundTagOf(configJson);
       _setStage('connecting');
       final binary = await findBinary();
       if (binary == null) {
@@ -206,7 +213,9 @@ class SingboxDesktopRunner {
         debugPrint(
           '[DesktopVPN] admin declined or TUN start failed — falling back to proxy mode',
         );
-        await File(configPath).writeAsString(_stripTunInbound(configJson));
+        final stripped = _stripTunInbound(configJson);
+        await File(configPath).writeAsString(stripped);
+        _inboundTag = _inboundTagOf(stripped);
         _lastError = null;
       }
       await _startSubprocess(binary, configPath);
@@ -438,6 +447,7 @@ class SingboxDesktopRunner {
   });
 
   Future<void> _stop({required bool preserveProxy}) async {
+    _inboundTag = null;
     _stoppingProcess = _process;
     _routingReady = false;
     _setStage('disconnecting');
@@ -504,6 +514,24 @@ class SingboxDesktopRunner {
       return targets.length == 1 && (targets.single as Map)['type'] == 'block';
     } catch (_) {
       return false;
+    }
+  }
+
+  String? _inboundTagOf(String configJson) {
+    try {
+      final config = jsonDecode(configJson) as Map<String, dynamic>;
+      final route = config['route'] as Map?;
+      if (route?['final'] == 'block') return 'block';
+      final inbounds = config['inbounds'] as List? ?? const [];
+      for (final inbound in inbounds) {
+        final tag = inbound is Map ? inbound['tag'] : null;
+        if (tag is String && tag.startsWith(SingboxConfigBuilder.sealedProbePrefix)) {
+          return tag;
+        }
+      }
+      return SingboxConfigBuilder.localMixedInboundTag;
+    } catch (_) {
+      return null;
     }
   }
 

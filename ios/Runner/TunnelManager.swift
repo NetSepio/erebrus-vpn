@@ -25,6 +25,7 @@ final class TunnelManager {
         await MainActor.run { lastError = nil }
         do {
             _ = try await loadOrCreateManager()
+            await migrateLegacyInlineSecrets()
             return true
         } catch {
             await MainActor.run { lastError = error.localizedDescription }
@@ -67,13 +68,16 @@ final class TunnelManager {
         let proto = manager.protocolConfiguration as! NETunnelProviderProtocol
         proto.providerBundleIdentifier = TunnelConstants.tunnelBundleId
         proto.serverAddress = TunnelConstants.providerDescription
-        proto.providerConfiguration = [
-            TunnelConstants.configKey: config as NSString,
-            TunnelConstants.profileNameKey: profileName as NSString,
-        ]
+        let kind = try TunnelConfiguration.kind(config)
+        let hadReference = proto.providerConfiguration?[TunnelConfiguration.referenceKey] != nil
+        let saved = try storeProfile(config, kind: kind, profileName: profileName)
+        proto.providerConfiguration = saved
         manager.localizedDescription = TunnelConstants.providerDescription
         manager.isEnabled = true
         try await manager.saveToPreferences()
+        if hadReference && saved[TunnelConfiguration.referenceKey] == nil {
+            try TunnelConfiguration.clear()
+        }
 
         // Network Extension preferences are owned by a system process. Reload
         // the just-saved configuration before starting so the connection uses
@@ -100,13 +104,29 @@ final class TunnelManager {
         setStage("disconnected")
     }
 
-    /// Stops the tunnel and empties the saved provider configuration, which
-    /// holds the sing-box profile with the WireGuard private key and, for a
-    /// sealed peer, the PSK. The VPN profile itself stays, so the next connect
-    /// needs no new system approval; the extension refuses to start without a
-    /// config, so On Demand or the Settings toggle cannot bring it up.
-    func clearConfiguration() async {
-        guard let manager = try? await loadManager() else { return }
+    /// Erase the saved profile. The preference is wiped even when the keychain
+    /// delete fails, and the keychain delete is retried after the preference
+    /// no longer points at it. A missing profile is still a failure: sign-out
+    /// must not report success while an inline key remains.
+    func clearConfiguration() async throws {
+        var keychainError: Error?
+        do {
+            try TunnelConfiguration.clear()
+        } catch {
+            keychainError = error
+        }
+        let manager: NETunnelProviderManager
+        do {
+            manager = try await loadManager()
+        } catch {
+            let missing = (error as NSError).domain == "ErebrusTunnel" && (error as NSError).code == 1
+            if missing {
+                if let keychainError { throw keychainError }
+                return
+            }
+            if let keychainError { throw keychainError }
+            throw error
+        }
         manager.isOnDemandEnabled = false
         manager.onDemandRules = []
         manager.isEnabled = false
@@ -117,10 +137,56 @@ final class TunnelManager {
         }
         (manager.protocolConfiguration as? NETunnelProviderProtocol)?
             .providerConfiguration = [:]
+        try await manager.saveToPreferences()
+        if keychainError != nil {
+            try TunnelConfiguration.clear()
+        }
+    }
+
+    /// A block profile has no keys and stays in the preference. Every other
+    /// profile, including a classical one, goes to the device-only keychain.
+    /// Under a required policy a non-sealed profile is refused.
+    private func storeProfile(
+        _ config: String, kind: String, profileName: String
+    ) throws -> [String: Any] {
+        var saved: [String: Any] = [TunnelConstants.profileNameKey: profileName]
+        if kind == "block" {
+            saved[TunnelConstants.configKey] = config
+            return saved
+        }
+        if TunnelConfiguration.requiresSealed && !kind.hasPrefix("sealed-wg-") {
+            throw TunnelConfiguration.failure()
+        }
+        try TunnelConfiguration.save(config)
+        saved[TunnelConfiguration.referenceKey] = kind
+        return saved
+    }
+
+    /// Moves a preference that still embeds a private key or a PSK into the
+    /// keychain. A classical profile is stripped, not started, while the
+    /// workspace requires a sealed key.
+    private func migrateLegacyInlineSecrets() async {
+        guard let manager = try? await loadManager(),
+              let proto = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              var saved = proto.providerConfiguration,
+              saved[TunnelConfiguration.referenceKey] == nil,
+              let inline = saved[TunnelConstants.configKey] as? String,
+              TunnelConfiguration.containsKeyMaterial(inline) else { return }
+        guard let kind = try? TunnelConfiguration.kind(inline), kind != "block" else { return }
+        if TunnelConfiguration.requiresSealedExplicitly && !kind.hasPrefix("sealed-wg-") {
+            saved.removeValue(forKey: TunnelConstants.configKey)
+            proto.providerConfiguration = saved
+            try? await manager.saveToPreferences()
+            return
+        }
         do {
+            try TunnelConfiguration.save(inline)
+            saved.removeValue(forKey: TunnelConstants.configKey)
+            saved[TunnelConfiguration.referenceKey] = kind
+            proto.providerConfiguration = saved
             try await manager.saveToPreferences()
         } catch {
-            NSLog("[TunnelManager] clearing the configuration failed: \(error)")
+            NSLog("[TunnelManager] could not move inline keys out of the VPN preference: \(error)")
         }
     }
 
@@ -144,6 +210,21 @@ final class TunnelManager {
         } catch {
             NSLog("[TunnelManager] on-demand update failed: \(error)")
             return false
+        }
+    }
+
+    func activeTunnelKind() async -> String? {
+        guard let manager = try? await loadManager(),
+              let session = manager.connection as? NETunnelProviderSession,
+              session.status == .connected else { return nil }
+        return await withCheckedContinuation { continuation in
+            do {
+                try session.sendProviderMessage(TunnelConfiguration.queryKind) { data in
+                    continuation.resume(returning: data.flatMap { String(data: $0, encoding: .utf8) })
+                }
+            } catch {
+                continuation.resume(returning: nil)
+            }
         }
     }
 

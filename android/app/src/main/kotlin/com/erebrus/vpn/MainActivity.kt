@@ -134,6 +134,9 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(stage)
                 }
+                "activeTunnelKind" -> result.success(
+                    if (ErebrusVpnService.tunnelActive) ErebrusVpnService.activeKind else null
+                )
                 "lastError" -> result.success(SingboxBridge.lastError)
                 "genWgKeys" -> result.success(generateWireGuardKeyPair())
                 "sealPsk" -> sealPsk(call.arguments as? Map<*, *>, result)

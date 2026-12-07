@@ -32,6 +32,9 @@ class LifecycleEngine implements SingboxEngine {
   final splitConfigs = <SplitTunnelConfig>[];
 
   @override
+  Future<String?> activeTunnelKind() async => blocking ? 'block' : 'mixed-in';
+
+  @override
   Future<bool> prepare() async => true;
 
   @override

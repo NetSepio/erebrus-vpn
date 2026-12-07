@@ -65,12 +65,12 @@ class PskStore {
   }) async {
     final key = keyFor(nodeId, wgPublicKey);
     try {
-      await _storage.write(key: key, value: psk);
       final prefs = await SharedPreferences.getInstance();
       final index = prefs.getStringList(_indexKey) ?? <String>[];
-      if (!index.contains(key)) {
-        await prefs.setStringList(_indexKey, [...index, key]);
+      if (!index.contains(key) && !await prefs.setStringList(_indexKey, [...index, key])) {
+        return false;
       }
+      await _storage.write(key: key, value: psk);
       return true;
     } catch (e) {
       debugPrint('[PQ] PSK store write failed (${e.runtimeType})');
@@ -96,7 +96,9 @@ class PskStore {
     for (final key in index) {
       await _deleteKey(key);
     }
-    await prefs.remove(_indexKey);
+    if ((prefs.getStringList(_indexKey) ?? []).isEmpty) {
+      await prefs.remove(_indexKey);
+    }
   }
 
   Future<void> _deleteKey(String key) async {
@@ -104,6 +106,7 @@ class PskStore {
       await _storage.delete(key: key);
     } catch (e) {
       debugPrint('[PQ] PSK store delete failed (${e.runtimeType})');
+      return;
     }
     final prefs = await SharedPreferences.getInstance();
     final index = prefs.getStringList(_indexKey) ?? const <String>[];

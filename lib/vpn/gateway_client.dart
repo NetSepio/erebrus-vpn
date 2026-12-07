@@ -6,6 +6,7 @@ import '../auth/session_exception.dart';
 import '../auth/session_transport.dart';
 import 'gateway_http.dart';
 import 'pq/sealed_provisioner.dart';
+import 'pq/pq_models.dart';
 import 'vpn_models.dart';
 
 export 'gateway_config.dart'
@@ -189,7 +190,7 @@ class GatewayClient implements PqGateway {
         return await fetchClientConfig(c.id);
       }
     } on GatewayException catch (e) {
-      if (e.blocksAuthenticatedRequest) rethrow;
+      if (e.blocksProvisioningFallback) rethrow;
     } catch (_) {}
     return null;
   }
@@ -300,7 +301,8 @@ class GatewayException implements Exception {
       code == 'VPN_DEVICE_LIMIT' || code == 'VPN_DEVICE_PAUSED';
 
   bool get blocksProvisioningFallback =>
-      blocksAuthenticatedRequest || isDeviceLimitReached || isPlanLimitRejected;
+      blocksAuthenticatedRequest || isDeviceLimitReached || isPlanLimitRejected ||
+      code == PqReason.sealedRequired;
 
   bool get blocksAuthenticatedRequest =>
       isSessionExpired ||

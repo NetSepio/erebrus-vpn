@@ -50,6 +50,10 @@ class ErebrusVpnService : VpnService(), PlatformInterface {
         var tunnelActive: Boolean = false
             private set
 
+        @Volatile
+        var activeKind: String? = null
+            private set
+
         fun start(
             ctx: Context,
             config: String,
@@ -150,6 +154,14 @@ class ErebrusVpnService : VpnService(), PlatformInterface {
             }
             Libbox.setup(setup)
             if (generation != tunnelGeneration) return
+            val profile = org.json.JSONObject(config)
+            val inbounds = profile.getJSONArray("inbounds")
+            val kind = if (profile.getJSONObject("route").optString("final") == "block") {
+                "block"
+            } else {
+                (0 until inbounds.length()).map { inbounds.getJSONObject(it).optString("tag") }
+                    .firstOrNull { it.startsWith("sealed-wg-") } ?: "mixed-in"
+            }
             val service = Libbox.newService(config, this)
             if (generation != tunnelGeneration) {
                 try {
@@ -159,6 +171,7 @@ class ErebrusVpnService : VpnService(), PlatformInterface {
                 return
             }
             // Hold the service before start() so stop/retry can close it while start blocks.
+            activeKind = kind
             box = service
             // service.start() blocks until outbounds initialise (WG handshake, etc.).
             // openTun() marks connected as soon as the OS VPN iface is up; run start on a
@@ -192,6 +205,7 @@ class ErebrusVpnService : VpnService(), PlatformInterface {
     }
 
     private fun releaseTunnelResources() {
+        activeKind = null
         statsMonitor.stop()
         AndroidNetworkPlatform.stopMonitor()
 

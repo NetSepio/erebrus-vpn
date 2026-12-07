@@ -11,8 +11,10 @@ import 'pq_models.dart';
 /// restarts. When a refresh fails the cached copy stays in force and [stale]
 /// is set (POLICY_STALE): stale never means weaker.
 class QuantumPolicyStore {
-  QuantumPolicyStore({Future<SharedPreferences> Function()? prefs})
+  QuantumPolicyStore({Future<SharedPreferences> Function()? prefs, this.publishNative})
     : _prefs = prefs ?? SharedPreferences.getInstance;
+
+  final Future<void> Function(bool required)? publishNative;
 
   static const _key = 'pq.policy.v1';
   final Future<SharedPreferences> Function() _prefs;
@@ -31,8 +33,7 @@ class QuantumPolicyStore {
   /// the zone that created it, which a later caller may not share.
   Future<void> load() async {
     if (_loaded) return;
-    await (_loading ??= _load().whenComplete(() {
-      _loaded = true;
+    await (_loading ??= _load().then((_) { _loaded = true; }).whenComplete(() {
       _loading = null;
     }));
   }
@@ -40,15 +41,27 @@ class QuantumPolicyStore {
   Future<void> _load() async {
     try {
       final raw = (await _prefs()).getString(_key);
-      if (raw == null || raw.isEmpty) return;
-      policy.value = QuantumPolicy.fromJson(
-        (jsonDecode(raw) as Map).cast<String, dynamic>(),
-      );
+      if (raw != null && raw.isNotEmpty) {
+        policy.value = QuantumPolicy.fromJson(
+          (jsonDecode(raw) as Map).cast<String, dynamic>(),
+        );
+      }
     } catch (e) {
       debugPrint('[PQ] cached policy unreadable (${e.runtimeType})');
       // An unreadable cache must not quietly become "preferred".
       policy.value = QuantumPolicy.fromJson(const {});
       stale.value = true;
+    }
+    await publishNative?.call(policy.value.isRequired);
+  }
+
+  Future<bool> _write(QuantumPolicy value) async {
+    try {
+      await (await _prefs()).setString(_key, jsonEncode(value.toJson()));
+      return true;
+    } catch (e) {
+      debugPrint('[PQ] policy cache write failed (${e.runtimeType})');
+      return false;
     }
   }
 
@@ -57,19 +70,52 @@ class QuantumPolicyStore {
   /// nothing: the cached policy stays in force and is marked stale, so a
   /// cached `required` never quietly becomes `preferred`. With no cache that
   /// is the defaults.
+  ///
+  /// A weaker policy is written here before the extension is told it may
+  /// open. If that native write fails, the previous required policy is put
+  /// back so On Demand cannot run classical while this process still
+  /// requires a sealed key.
   Future<void> apply(QuantumPolicy? fresh) async {
     await load();
     if (fresh == null) {
       stale.value = true;
       return;
     }
-    policy.value = fresh;
-    stale.value = false;
-    try {
-      await (await _prefs()).setString(_key, jsonEncode(fresh.toJson()));
-    } catch (e) {
-      debugPrint('[PQ] policy cache write failed (${e.runtimeType})');
+    if (!fresh.isRequired && policy.value.isRequired) {
+      final previous = policy.value;
+      if (!await _write(fresh)) {
+        stale.value = true;
+        return;
+      }
+      try {
+        await publishNative?.call(false);
+      } catch (e) {
+        debugPrint('[PQ] could not relax the extension policy (${e.runtimeType})');
+        await _write(previous);
+        try {
+          await publishNative?.call(true);
+        } catch (_) {}
+        stale.value = true;
+        return;
+      }
+      policy.value = fresh;
+      stale.value = false;
+      return;
     }
+    if (fresh.isRequired) policy.value = fresh;
+    var published = true;
+    try {
+      await publishNative?.call(fresh.isRequired);
+    } catch (e) {
+      published = false;
+      debugPrint('[PQ] could not publish the extension policy (${e.runtimeType})');
+    }
+    policy.value = fresh;
+    if (!await _write(fresh)) {
+      stale.value = true;
+      return;
+    }
+    stale.value = !published;
   }
 
   /// Fetches the policy; on any failure keeps the cached one and marks it

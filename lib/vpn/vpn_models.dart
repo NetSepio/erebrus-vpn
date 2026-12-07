@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../platform/platform_capabilities.dart';
 import 'gateway_http.dart';
+import 'egress_ip_probe.dart';
 import 'pq/pq_models.dart';
 
 /// User-facing connection modes shown in the UI.
@@ -577,6 +578,7 @@ class SingboxConfigBuilder {
   /// health probes. Mobile WebViews travel through the system TUN directly.
   static const String localProxyHost = '127.0.0.1';
   static const int localProxyPort = 10808;
+  static const sealedProbePrefix = 'sealed-wg-';
   static const String localMixedInboundTag = 'mixed-in';
 
   /// Enables the local Clash API so the app can read live traffic stats.
@@ -652,21 +654,23 @@ class SingboxConfigBuilder {
     if (!bundle.hasWireGuard) {
       throw StateError('credential bundle is missing wireguard fields');
     }
-    if (transport == Transport.wireguard) {
-      return _buildDirectWireGuard(
-        bundle: bundle,
-        clientPrivateKey: clientPrivateKey,
-        useSystemTunnel: useSystemTunnel,
-        resolvedHosts: resolvedHosts,
-      );
+    final config = transport == Transport.wireguard
+        ? _buildDirectWireGuard(bundle: bundle, clientPrivateKey: clientPrivateKey,
+            useSystemTunnel: useSystemTunnel, resolvedHosts: resolvedHosts)
+        : _buildStealth(bundle: bundle, transport: transport, clientPrivateKey: clientPrivateKey,
+            useSystemTunnel: useSystemTunnel, resolvedHosts: resolvedHosts);
+    if (bundle.installsSealedPsk) {
+      // Mark this installation on the existing loopback proxy. Probe traffic
+      // must use its WG peer, including when a carrier adds bypass rules.
+      final tag = '$sealedProbePrefix${_generateClashApiSecret()}';
+      final inbound = (config['inbounds'] as List).singleWhere((i) => i['tag'] == localMixedInboundTag);
+      inbound['tag'] = tag;
+      (config['route']['rules'] as List).insertAll(0, <Map<String, dynamic>>[
+        {'inbound': [tag], 'ip_cidr': <String>['${EgressIpProbe.ipLiteral}/32'], 'port': 443, 'outbound': wgEndpointTag},
+        {'inbound': [tag], 'domain': EgressIpProbe.hosts, 'port': 443, 'outbound': wgEndpointTag},
+      ]);
     }
-    return _buildStealth(
-      bundle: bundle,
-      transport: transport,
-      clientPrivateKey: clientPrivateKey,
-      useSystemTunnel: useSystemTunnel,
-      resolvedHosts: resolvedHosts,
-    );
+    return config;
   }
 
   /// Direct UDP WireGuard — mirrors the gateway's `client_conf` / wg-quick layout.
@@ -744,7 +748,11 @@ class SingboxConfigBuilder {
     // A sealed peer's PSK never comes back from the node (C2); this device
     // holds it. Every carrier wraps the same WireGuard peer, so it applies to
     // VLESS+REALITY and Hysteria2 alike.
-    if (peers.isNotEmpty && bundle.installsSealedPsk) {
+    if (bundle.installsSealedPsk) {
+      if (endpoints.length != 1 || wg['type'] != 'wireguard' ||
+          wg['tag'] != wgEndpointTag || peers.length != 1) {
+        throw StateError('Sealed profile requires a single WireGuard peer');
+      }
       peers.first['pre_shared_key'] = bundle.localPsk;
     }
 

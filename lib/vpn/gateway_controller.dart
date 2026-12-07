@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 import '../auth/wallet_auth_controller.dart';
 import 'credential_cache.dart';
 import 'pq/pq_feature_flags.dart';
+import 'pq/pq_models.dart';
 import 'pq/pq_services.dart';
 import 'pq/sealed_provisioner.dart';
 import 'gateway_client.dart';
@@ -42,6 +43,17 @@ class GatewayController extends GetxController {
   List<VpnNode> _publicNodes = const [];
   Map<String, List<VpnNode>> _orgNodesBySlug = {};
 
+  /// A node registry has been fetched, so a policy change can re-filter it.
+  bool _haveRegistry = false;
+
+  /// Online nodes left out only because the policy requires sealing.
+  int _hiddenByPolicy = 0;
+  Worker? _policyWorker;
+
+  static const _pqOnlyWarning =
+      'Your workspace requires post-quantum protection, and no server here '
+      'supports it yet';
+
   Timer? _refreshTimer;
   Future<void>? _refreshInFlight;
   static const _registryPollInterval = Duration(minutes: 2);
@@ -56,6 +68,11 @@ class GatewayController extends GetxController {
       _client.sessions = auth.sessions;
     }
     _wireProvisioner();
+    // A policy change re-filters the lists, so a node that cannot take a
+    // sealed PSK stops being offered as soon as the workspace requires one.
+    _policyWorker = ever<QuantumPolicy>(PqServices.policy.policy, (_) {
+      if (_haveRegistry) _applyNodes();
+    });
     _refreshTimer = Timer.periodic(_registryPollInterval, (_) {
       refreshNodes(silent: true);
     });
@@ -64,6 +81,7 @@ class GatewayController extends GetxController {
   @override
   void onClose() {
     _refreshTimer?.cancel();
+    _policyWorker?.dispose();
     super.onClose();
   }
 
@@ -72,19 +90,29 @@ class GatewayController extends GetxController {
   Future<void> clearLocalCaches() => _bundleCache.clearAll();
 
   /// Online public discovery nodes (draining/offline filtered).
-  List<VpnNode> get publicNodes =>
-      _publicNodes.where((n) => !n.isDraining && !n.isOffline).toList();
+  List<VpnNode> get publicNodes => _publicNodes.where(_offered).toList();
 
   /// Online org nodes across every org the user belongs to (incl. private).
   List<VpnNode> get orgNodes {
     final out = <VpnNode>[];
     for (final list in _orgNodesBySlug.values) {
       for (final n in list) {
-        if (!n.isDraining && !n.isOffline) out.add(n);
+        if (_offered(n)) out.add(n);
       }
     }
     return out;
   }
+
+  static bool _online(VpnNode n) => !n.isDraining && !n.isOffline;
+
+  /// Whether a node is offered for selection. Under a `required` workspace
+  /// policy only nodes that can take a sealed PSK are (G4). The gateway's
+  /// public directory already leaves the others out; the org list is also
+  /// the operators' management list, so it keeps them and they are skipped
+  /// here.
+  bool _offered(VpnNode n) =>
+      _online(n) &&
+      (!PqServices.policy.policy.value.isRequired || n.offersSealedPsk);
 
   void _wireProvisioner() {
     final vpn = Get.find<VpnController>();
@@ -117,6 +145,9 @@ class GatewayController extends GetxController {
           } on GatewayException catch (e) {
             // Authentication and connected-device admission failures are
             // authoritative; cached credentials must not bypass either.
+            if (e.code == PqReason.sealedRequired) {
+              throw PqBlockedException(PqReason.sealedRequired, e.message);
+            }
             if (e.blocksProvisioningFallback) rethrow;
             final cached = await _usableOffline(
               await _bundleCache.read(
@@ -211,9 +242,12 @@ class GatewayController extends GetxController {
     try {
       _publicNodes = await _client.fetchNodes();
       await _refreshOrgScope(); // best-effort; sets orgs + org node buffer
+      _haveRegistry = true;
       _applyNodes();
       if (nodes.isEmpty) {
-        warning.value = 'No servers available — try refresh again in a moment';
+        warning.value = _hiddenByPolicy > 0
+            ? _pqOnlyWarning
+            : 'No servers available — try refresh again in a moment';
       }
       debugPrint(
         '[Gateway] ${publicNodes.length} public + ${orgNodes.length} org node(s)',
@@ -276,6 +310,20 @@ class GatewayController extends GetxController {
     for (final n in [...publicNodes, ...orgNodes]) {
       if (seen.add(n.id)) union.add(n);
     }
+    _hiddenByPolicy = PqServices.policy.policy.value.isRequired
+        ? {
+            for (final n in [
+              ..._publicNodes,
+              for (final list in _orgNodesBySlug.values) ...list,
+            ])
+              if (_online(n) && !n.offersSealedPsk) n.id,
+          }.length
+        : 0;
+    if (union.isEmpty && _hiddenByPolicy > 0) {
+      warning.value = _pqOnlyWarning;
+    } else if (warning.value == _pqOnlyWarning) {
+      warning.value = null;
+    }
     nodes.assignAll(union);
     _reconcileSelection(union);
     if (Get.isRegistered<VpnController>()) {
@@ -333,6 +381,8 @@ class GatewayController extends GetxController {
     orgs.clear();
     _orgNodesBySlug = {};
     _publicNodes = const [];
+    _haveRegistry = false;
+    _hiddenByPolicy = 0;
     nodes.clear();
     await clearLocalCaches();
     await VpnSessionStore.clear();

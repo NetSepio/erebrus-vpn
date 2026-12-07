@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +22,9 @@ class _Engine implements SingboxEngine {
   final events = StreamController<VpnStage>.broadcast(sync: true);
   VpnStage current = VpnStage.disconnected;
   String? lastProfile;
+  String? kind;
+  @override
+  Future<String?> activeTunnelKind() async => kind;
 
   @override
   Future<bool> prepare() async => true;
@@ -38,6 +42,7 @@ class _Engine implements SingboxEngine {
   Future<bool> verifyBlocking() async => false;
   @override
   Future<void> stop({bool preserveProxy = false}) async {
+    kind = null;
     current = VpnStage.disconnected;
     events.add(current);
   }
@@ -50,6 +55,9 @@ class _Engine implements SingboxEngine {
     bool preserveProxy = false,
   }) async {
     lastProfile = profileName;
+    final config = jsonDecode(configJson) as Map;
+    kind = (config['inbounds'] as List).last['tag'] as String;
+
     current = VpnStage.connected;
     events.add(current);
   }
@@ -187,6 +195,17 @@ void main() {
     },
   );
 
+  test('a policy refresh stops a live classical tunnel', () async {
+    Get.find<AppSettingsController>().killSwitchEnabled.value = false;
+    await controller.connect(node: _node('Imported'), providedBundle: _bundle(sealed: false), clientPrivateKey: _key);
+    expect(controller.isProtected, isTrue);
+    await PqServices.policy.apply(_required);
+    await _flush();
+    expect(engine.current, VpnStage.disconnected);
+    expect(controller.isProtected, isFalse);
+    expect(controller.pqLabelReason, PqReason.pqUnavailable);
+  });
+
   group('an adopted session', () {
     Future<void> adopt({required bool sealedPsk}) async {
       controller.onClose();
@@ -195,10 +214,15 @@ void main() {
         transport: Transport.wireguard,
         mode: ConnectMode.auto,
         profileName: 'Erebrus · Home',
-        sealedPsk: sealedPsk,
       );
+      // Older builds persisted this flag. It cannot establish the current kind.
+      final prefs = await SharedPreferences.getInstance();
+      final old = jsonDecode(prefs.getString('vpn.session.snapshot')!) as Map;
+      old['sealed_psk'] = true;
+      await prefs.setString('vpn.session.snapshot', jsonEncode(old));
       engine.current = VpnStage.connected;
       engine.lastProfile = 'Erebrus · Home';
+      engine.kind = sealedPsk ? 'sealed-wg-example' : 'mixed-in';
       controller = build();
       await controller.syncWithNative();
     }
@@ -226,13 +250,35 @@ void main() {
       expect(controller.pqLabel, isNot(VpnPqLabel.pqPsk));
     });
 
+    test('a stale sealed snapshot cannot promote a different running config', () async {
+      await adopt(sealedPsk: true);
+      await _flush();
+      engine.kind = 'mixed-in';
+      await controller.syncWithNative();
+      await _flush();
+      expect(controller.pqLabel, VpnPqLabel.classical);
+    });
+
     test('under required, a classical session is blocked', () async {
       await PqServices.policy.apply(_required);
       await adopt(sealedPsk: false);
       await _flush();
-      expect(controller.isConnected, isTrue);
+      expect(controller.isConnected, isFalse);
+      expect(engine.current, VpnStage.disconnected);
       expect(controller.pqLabel, VpnPqLabel.blocked);
       expect(controller.pqLabelReason, PqReason.pqUnavailable);
+    });
+
+    test('under required, an unreadable kind does not tear the tunnel down', () async {
+      Get.find<AppSettingsController>().killSwitchEnabled.value = true;
+      await PqServices.policy.apply(_required);
+      engine.current = VpnStage.connected;
+      engine.kind = null;
+      await controller.syncWithNative();
+      await _flush();
+      expect(engine.current, VpnStage.connected);
+      expect(controller.killSwitchBlocking.value, isFalse);
+      expect(controller.pqLabel, isNot(VpnPqLabel.pqPsk));
     });
   });
 }

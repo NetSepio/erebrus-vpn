@@ -88,6 +88,21 @@ class SingboxEngine {
         current == VpnStage.connected;
   }
 
+  /// Identity reported by the active VPN service: a sealed probe tag, the
+  /// normal mixed inbound tag, or the blocking route.
+  Future<String?> activeTunnelKind() async {
+    if (_useDesktopRunner) return _desktop.activeInboundTag;
+    try {
+      return await _method.invokeMethod<String>('activeTunnelKind').timeout(const Duration(seconds: 2));
+    } on TimeoutException {
+      return null;
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   Future<bool> verifyConnection() async {
     final generation = _generation;
     if (_useDesktopRunner) {
@@ -105,6 +120,12 @@ class SingboxEngine {
           _desktop.hasRunningProcess &&
           !_desktop.isBlocking &&
           _stageFrom(_desktop.stage) == VpnStage.connected;
+    }
+    if (!_requestAccepted && _requestedBlock == null) {
+      final kind = await activeTunnelKind();
+      if (generation != _generation || kind == null || kind == 'block') return false;
+      _requestedBlock = false;
+      _requestAccepted = true;
     }
     if (_requestedBlock != false || !_requestAccepted) return false;
     final current = await stage();
