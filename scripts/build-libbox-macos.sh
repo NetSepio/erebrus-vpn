@@ -14,7 +14,6 @@ source "${SCRIPT_DIR}/libbox-common.sh"
 
 OUT_DIR="${ROOT_DIR}/macos/Frameworks"
 WORK="$(mktemp -d)"
-EREBRUS_MACOS_DEPLOYMENT_TARGET="${EREBRUS_MACOS_DEPLOYMENT_TARGET:-11.0}"
 echo "▸ sing-box ${SING_BOX_VERSION} (${SING_BOX_COMMIT}) → ${OUT_DIR}/Libbox.xcframework"
 echo "▸ gomobile ${GOMOBILE_VERSION} · targets macos/arm64 + macos/amd64"
 echo "▸ minimum macOS ${EREBRUS_MACOS_DEPLOYMENT_TARGET}"

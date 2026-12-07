@@ -562,12 +562,14 @@ void main() {
       bool enabled = true,
       QuantumPolicy policy = QuantumPolicy.defaults,
       PskStore? pskStore,
+      Future<VpnNode?> Function(VpnNode node)? refreshNode,
     }) => SealedPskProvisioner(
       gateway: gw,
       seal: seal,
       pskStore: pskStore ?? store,
       sealingEnabled: () => enabled,
       policy: () => policy,
+      refreshNode: refreshNode,
     );
 
     final pqNode = VpnNode.fromJson(_nodeJson());
@@ -897,6 +899,77 @@ void main() {
         throwsA(_blocked(PqReason.pqUnavailable)),
       );
       expect(gw.calls, ['find', 'createSealed']);
+    });
+
+    group('a seal the node refused', () {
+      GatewayException refused() => GatewayException(
+        'node refused the sealed PSK; fetch the node again and reseal',
+        statusCode: 502,
+        code: 'PQ_UNAVAILABLE',
+      );
+      final rotated = VpnNode.fromJson(
+        _nodeJson(
+          pq: {
+            'v': 1,
+            'psk_recipient': '${_recipient}rotated',
+            'psk_recipient_sig': 'c2ln',
+            'api_tls_spki_sha256': '',
+          },
+        ),
+      );
+
+      test('is sealed again once to the recipient the node has now', () async {
+        gw.createError = refused();
+        var fetched = 0;
+        final b = await provisioner(
+          policy: _required,
+          refreshNode: (node) async {
+            fetched++;
+            expect(node.id, 'node-1');
+            gw.createError = null;
+            return rotated;
+          },
+        ).provision(node: pqNode, wgPublicKey: 'client-key', name: 'Laptop');
+        expect(b.installsSealedPsk, isTrue);
+        expect(fetched, 1);
+        expect(sealCalls.map((c) => c['pskRecipient']), [
+          _recipient,
+          '${_recipient}rotated',
+        ]);
+        expect(gw.calls, ['find', 'createSealed', 'find', 'createSealed']);
+      });
+
+      test('is not retried when the node advertises the same keys', () async {
+        gw.createError = refused();
+        await expectLater(
+          provisioner(
+            policy: _required,
+            refreshNode: (_) async => pqNode,
+          ).provision(node: pqNode, wgPublicKey: 'client-key', name: 'Laptop'),
+          throwsA(_blocked(PqReason.pqUnavailable)),
+        );
+        expect(sealCalls, hasLength(1));
+      });
+
+      test('a 409 (the node cannot take one) is not retried', () async {
+        gw.createError = GatewayException(
+          'node cannot accept a sealed PSK',
+          statusCode: 409,
+          code: 'PQ_UNAVAILABLE',
+        );
+        var fetched = 0;
+        await expectLater(
+          provisioner(
+            policy: _required,
+            refreshNode: (_) async {
+              fetched++;
+              return rotated;
+            },
+          ).provision(node: pqNode, wgPublicKey: 'client-key', name: 'Laptop'),
+          throwsA(_blocked(PqReason.pqUnavailable)),
+        );
+        expect(fetched, 0);
+      });
     });
 
     test(

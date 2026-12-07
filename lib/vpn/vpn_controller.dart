@@ -93,7 +93,16 @@ class VpnController extends GetxController {
   @visibleForTesting
   Duration kindRecheckDelay = const Duration(seconds: 10);
   Timer? _kindRecheck;
-  int _unreadableKindReads = 0;
+
+  /// When the kind first could not be read, or null. A later miss counts as
+  /// the second one only after [kindRecheckDelay] has passed since then, so
+  /// checks that overlap cannot use up both reads at once.
+  DateTime? _firstUnreadableKindAt;
+
+  /// The required-policy check in flight. Triggers that arrive while it runs
+  /// share it and ask for one more pass.
+  Future<void>? _enforcing;
+  bool _enforceAgain = false;
 
   /// Set when a required policy arrives while [syncWithNative] runs. That
   /// sync may have judged the tunnel under the old policy, so the check runs
@@ -250,7 +259,7 @@ class VpnController extends GetxController {
         // A pending unread-kind recheck no longer applies. Left set, it
         // would keep lost egress from engaging the kill switch.
         _kindRecheck?.cancel();
-        _unreadableKindReads = 0;
+        _firstUnreadableKindAt = null;
         _policyCheckAfterSync = false;
         return;
       }
@@ -454,7 +463,7 @@ class VpnController extends GetxController {
         }
         // Read it again shortly instead; a second miss stops the tunnel.
         if (liveKind == null && PqServices.policy.policy.value.isRequired) {
-          _unreadableKindReads = 1;
+          _firstUnreadableKindAt = DateTime.now();
           _kindRecheck?.cancel();
           _kindRecheck = Timer(kindRecheckDelay, _recheckNativeTunnel);
         }
@@ -723,7 +732,7 @@ class VpnController extends GetxController {
     _sealedProbeTag = null;
     _probeInstallation = Object();
     _kindRecheck?.cancel();
-    _unreadableKindReads = 0;
+    _firstUnreadableKindAt = null;
     _cancelRequested = false;
     _wasConnected = false;
     _blockRecoveryUsed = false;
@@ -1123,7 +1132,7 @@ class VpnController extends GetxController {
     _sealedProbeTag = null;
     _probeInstallation = Object();
     _kindRecheck?.cancel();
-    _unreadableKindReads = 0;
+    _firstUnreadableKindAt = null;
     // Also aborts any connect() still running its transport loop.
     _cancelRequested = true;
     _preserveProxy = false;
@@ -1256,7 +1265,7 @@ class VpnController extends GetxController {
       // switch when that is on. Stopping it would also turn On Demand off.
       // An unread kind is the same case until the recheck: two egress misses
       // must not disconnect it before that read comes back.
-      if (_unreadableKindReads > 0) return;
+      if (_firstUnreadableKindAt != null) return;
       if (PqServices.policy.policy.value.isRequired &&
           _sealedProbeTag == null) {
         unawaited(_stopForRequiredPolicy());
@@ -1296,13 +1305,37 @@ class VpnController extends GetxController {
   /// for its egress probe when the UI shows it connected. A kind that cannot
   /// be read is read again after [kindRecheckDelay], and a second miss stops
   /// the tunnel.
-  Future<void> _enforceRequiredOnNativeTunnel() async {
+  ///
+  /// The policy worker, the recheck timer and the end of a sync can all
+  /// trigger it. A trigger while a check runs shares that run and asks for
+  /// one more pass, so two checks never read the tunnel at the same time.
+  Future<void> _enforceRequiredOnNativeTunnel() {
+    final running = _enforcing;
+    if (running != null) {
+      _enforceAgain = true;
+      return running;
+    }
+    return _enforcing = _enforceRequiredPasses();
+  }
+
+  Future<void> _enforceRequiredPasses() async {
+    try {
+      do {
+        _enforceAgain = false;
+        await _enforceRequiredOnce();
+      } while (_enforceAgain);
+    } finally {
+      _enforcing = null;
+    }
+  }
+
+  Future<void> _enforceRequiredOnce() async {
     _kindRecheck?.cancel();
     if (_syncingNative) {
       // Dropping the check here would leave the tunnel unchecked: the sync
       // that scheduled this recheck may still be running, or the sync read
       // the tunnel before the policy changed.
-      if (_unreadableKindReads > 0) {
+      if (_firstUnreadableKindAt != null) {
         _kindRecheck = Timer(kindRecheckDelay, _recheckNativeTunnel);
       } else {
         _policyCheckAfterSync = true;
@@ -1324,7 +1357,7 @@ class VpnController extends GetxController {
     );
     if (generation != _generation) return;
     if (native != VpnStage.connected) {
-      _unreadableKindReads = 0;
+      _firstUnreadableKindAt = null;
       return;
     }
     final kind = await _readLiveKind();
@@ -1335,7 +1368,7 @@ class VpnController extends GetxController {
     }
     if (kind != null &&
         kind.startsWith(SingboxConfigBuilder.sealedProbePrefix)) {
-      _unreadableKindReads = 0;
+      _firstUnreadableKindAt = null;
       if (isConnected) {
         _sealedProbeTag = kind;
         _probeInstallation = Object();
@@ -1345,11 +1378,20 @@ class VpnController extends GetxController {
       }
       return;
     }
-    if (kind == null && ++_unreadableKindReads < 2) {
-      _kindRecheck = Timer(kindRecheckDelay, _recheckNativeTunnel);
-      return;
+    if (kind == null) {
+      // A miss counts as the second only once the delay has passed since
+      // the first. Before that, wait out the rest of the delay.
+      final first = _firstUnreadableKindAt;
+      final waited = first == null
+          ? Duration.zero
+          : DateTime.now().difference(first);
+      if (first == null || waited < kindRecheckDelay) {
+        _firstUnreadableKindAt = first ?? DateTime.now();
+        _kindRecheck = Timer(kindRecheckDelay - waited, _recheckNativeTunnel);
+        return;
+      }
     }
-    _unreadableKindReads = 0;
+    _firstUnreadableKindAt = null;
     // native was read as connected above. On a cold start the UI flags are
     // still false, and this can run after sync has cleared _syncingNative.
     await _stopForRequiredPolicy(nativeWasConnected: true);

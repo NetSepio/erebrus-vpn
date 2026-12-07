@@ -49,7 +49,27 @@ final class TunnelManager {
 
     private func startTunnel(config: String, profileName: String) async throws {
         setStage("connecting")
-        await settleLegacyMigration()
+        try await queueStart(config: config, profileName: profileName).value
+    }
+
+    /// Queues the start with the moves: after any move already queued, and
+    /// before any move queued while it runs. A move saves the copy of the
+    /// preference it loaded. One running during the start could judge the
+    /// old profile against the keychain item the start just wrote, and save
+    /// that stale copy over the new profile.
+    private func queueStart(config: String, profileName: String) -> Task<Void, Error> {
+        migrationLock.lock()
+        defer { migrationLock.unlock() }
+        let previous = legacyMigration
+        let start = Task {
+            await previous?.value
+            try await self.replaceProfileAndStart(config: config, profileName: profileName)
+        }
+        legacyMigration = Task { _ = await start.result }
+        return start
+    }
+
+    private func replaceProfileAndStart(config: String, profileName: String) async throws {
         let manager = try await loadOrCreateManager()
 
         // An existing On Demand rule can start this profile as soon as its

@@ -19,8 +19,6 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "${SCRIPT_DIR}/libbox-common.sh"
 
 PLATFORMS="${1:-all}"
-EREBRUS_MACOS_DEPLOYMENT_TARGET="${EREBRUS_MACOS_DEPLOYMENT_TARGET:-11.0}"
-EREBRUS_IOS_DEPLOYMENT_TARGET="${EREBRUS_IOS_DEPLOYMENT_TARGET:-15.0}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
 

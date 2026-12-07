@@ -15,7 +15,6 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "${SCRIPT_DIR}/libbox-common.sh"
 
 JAVA_PKG="io.nekohasekai.libbox"                    # must match Kotlin imports
-NDK_VERSION="${NDK_VERSION:-28.2.13676358}"         # match Flutter's default ndkVersion
 OUT_DIR="${ROOT_DIR}/android/app/libs"
 WORK="$(mktemp -d)"
 

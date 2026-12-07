@@ -116,6 +116,14 @@ const _required = QuantumPolicy(
   allowLocalPlaintext: true,
 );
 
+/// [_required] at a later version, so the policy worker fires again.
+const _requiredAgain = QuantumPolicy(
+  policyVersion: 3,
+  quantumMode: 'required',
+  requireSealedDrop: false,
+  allowLocalPlaintext: true,
+);
+
 Future<void> _flush() async {
   for (var i = 0; i < 20; i++) {
     await Future<void>.delayed(Duration.zero);
@@ -416,6 +424,40 @@ void main() {
       await _flush();
       expect(engine.current, VpnStage.connected);
       expect(controller.pqLabel, VpnPqLabel.pqPsk);
+    });
+
+    test('under required, overlapping checks read an unreadable kind once', () async {
+      Get.find<AppSettingsController>().killSwitchEnabled.value = false;
+      controller.kindRecheckDelay = const Duration(seconds: 30);
+      engine.current = VpnStage.connected;
+      engine.kind = null;
+      var reads = 0;
+      engine.onKindRead = () => reads++;
+      // Two policy events while the first check is still reading. Each used
+      // to count as a miss, so the second stopped the tunnel at once.
+      await PqServices.policy.apply(_required);
+      await PqServices.policy.apply(_requiredAgain);
+      await Future<void>.delayed(settle);
+      await _flush();
+      expect(engine.current, VpnStage.connected);
+      expect(controller.killSwitchBlocking.value, isFalse);
+      expect(reads, greaterThan(0));
+    });
+
+    test('under required, a miss soon after a sync miss waits for the delay', () async {
+      Get.find<AppSettingsController>().killSwitchEnabled.value = false;
+      controller.kindRecheckDelay = const Duration(seconds: 30);
+      await PqServices.policy.apply(_required);
+      engine.current = VpnStage.connected;
+      engine.kind = null;
+      await controller.syncWithNative();
+      await _flush();
+      // A policy event inside the delay reads the kind again and misses.
+      await PqServices.policy.apply(_requiredAgain);
+      await Future<void>.delayed(settle);
+      await _flush();
+      expect(engine.current, VpnStage.connected);
+      expect(controller.killSwitchBlocking.value, isFalse);
     });
 
     test('a required policy that lands during a sync is checked when it ends', () async {

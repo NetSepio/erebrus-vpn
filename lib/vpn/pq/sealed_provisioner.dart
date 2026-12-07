@@ -61,11 +61,17 @@ class SealedPskProvisioner {
     required this.pskStore,
     required this.sealingEnabled,
     required this.policy,
+    this.refreshNode,
   });
 
   final PqGateway gateway;
   final SealPskFn seal;
   final PskStore pskStore;
+
+  /// Fetches the node again from the gateway, or null when it is not listed.
+  /// Used once when the node refused a sealed PSK, e.g. after it rotated its
+  /// recipient. Without it that refusal is final for this connect.
+  final Future<VpnNode?> Function(VpnNode node)? refreshNode;
 
   /// The platform flag (V4).
   final bool Function() sealingEnabled;
@@ -96,7 +102,7 @@ class SealedPskProvisioner {
     }
 
     try {
-      return await _sealed(node, pq, wgPublicKey, name);
+      return await _sealedOrResealed(node, pq, wgPublicKey, name);
     } on PqBlockedException {
       if (required) rethrow;
       debugPrint('[PQ] sealing unavailable for ${node.name}; classical');
@@ -113,6 +119,45 @@ class SealedPskProvisioner {
       if (e.code != PqReason.pqUnavailable) rethrow;
       debugPrint('[PQ] gateway: ${e.code} for ${node.name}; classical');
       return _classical(node, wgPublicKey, name);
+    }
+  }
+
+  /// The gateway answers 502 PQ_UNAVAILABLE when the node refused the sealed
+  /// PSK, and asks the client to fetch the node again and reseal. That is
+  /// tried once, and only when the node now advertises a different recipient
+  /// or WireGuard key: with the same ones it would be refused again.
+  Future<CredentialBundle> _sealedOrResealed(
+    VpnNode node,
+    NodePqCapability pq,
+    String wgPublicKey,
+    String name,
+  ) async {
+    try {
+      return await _sealed(node, pq, wgPublicKey, name);
+    } on GatewayException catch (e) {
+      final refresh = refreshNode;
+      if (refresh == null ||
+          e.statusCode != 502 ||
+          e.code != PqReason.pqUnavailable) {
+        rethrow;
+      }
+      VpnNode? fresh;
+      try {
+        fresh = await refresh(node);
+      } catch (_) {
+        fresh = null;
+      }
+      final freshPq = fresh?.pq;
+      if (fresh == null ||
+          !fresh.pqCapable ||
+          freshPq == null ||
+          !freshPq.isComplete ||
+          (freshPq.pskRecipient == pq.pskRecipient &&
+              freshPq.nodeWgPublicKey == pq.nodeWgPublicKey)) {
+        rethrow;
+      }
+      debugPrint('[PQ] ${node.name} refused the sealed key; resealing once');
+      return _sealed(fresh, freshPq, wgPublicKey, name);
     }
   }
 

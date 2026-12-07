@@ -114,12 +114,25 @@ class GatewayController extends GetxController {
       _online(n) &&
       (!PqServices.policy.policy.value.isRequired || n.offersSealedPsk);
 
+  /// The node as the gateway lists it now, from the public directory or the
+  /// signed-in user's workspaces; null when neither lists it.
+  Future<VpnNode?> _fetchNodeAgain(VpnNode node) async {
+    for (final n in await _client.fetchNodes()) {
+      if (n.id == node.id) return n;
+    }
+    for (final n in await _client.fetchOrgNodes()) {
+      if (n.id == node.id) return n;
+    }
+    return null;
+  }
+
   void _wireProvisioner() {
     final vpn = Get.find<VpnController>();
     final sealed = SealedPskProvisioner(
       gateway: _client,
       seal: PqServices.sealer.seal,
       pskStore: PqServices.psks,
+      refreshNode: _fetchNodeAgain,
       sealingEnabled: () => PqFeatureFlags.sealedPskEnabled,
       policy: () => PqServices.policy.policy.value,
     );

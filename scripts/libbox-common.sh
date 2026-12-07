@@ -20,6 +20,13 @@ export LIBBOX_TAGS="${LIBBOX_TAGS:-with_gvisor,with_quic,with_utls,with_wireguar
 export EREBRUSPQ_PKG="github.com/NetSepio/erebrus-vpn/native/erebruspq"
 export EREBRUSPQ_DIR="${ROOT_DIR}/native/erebruspq"
 
+# Build settings that change the output. They are set here, not in each build
+# script, so the scripts that write a stamp and the release scripts that check
+# one compute it from the same values.
+export NDK_VERSION="${NDK_VERSION:-28.2.13676358}"   # match Flutter's default ndkVersion
+export EREBRUS_MACOS_DEPLOYMENT_TARGET="${EREBRUS_MACOS_DEPLOYMENT_TARGET:-11.0}"
+export EREBRUS_IOS_DEPLOYMENT_TARGET="${EREBRUS_IOS_DEPLOYMENT_TARGET:-15.0}"
+
 ensure_gomobile() {
   command -v gomobile >/dev/null 2>&1 || {
     echo "installing gomobile ${GOMOBILE_VERSION}…"
@@ -61,20 +68,32 @@ add_erebruspq_module() {
 }
 
 # Native library stamps. Each build writes `<output>.stamp`, a hash of what the
-# output was built from: the pins above, its build scripts and, where it binds
-# the bridge, native/erebruspq (the inputs of CI's libbox cache key). The
-# release scripts rebuild an output whose stamp is missing or different, so a
-# library built from older sources is never shipped.
+# output was built from: the pins above, the Go version, the settings that
+# kind of output is built with, its build scripts and, where it binds the
+# bridge, the Go sources of native/erebruspq. The release scripts rebuild an
+# output whose stamp is missing or different, so a library built from older
+# sources or other settings is never shipped.
 native_sha256() {
   if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi
 }
 
+# native_inputs_hash <settings> <file or directory>...
+# A directory contributes only its Go build inputs, so editor files, test
+# files and test data do not change the stamp.
 native_inputs_hash() {
-  local f
+  local settings="$1" f go_version
+  shift
+  go_version="$(cd "${ROOT_DIR}" && go env GOVERSION 2>/dev/null || echo unknown)"
   {
     echo "sing-box=${SING_BOX_COMMIT} tags=${LIBBOX_TAGS} gomobile=${GOMOBILE_VERSION}"
+    echo "go=${go_version} ${settings}"
     for f in "$@"; do
-      if [[ -d "${f}" ]]; then find "${f}" -type f; else echo "${f}"; fi
+      if [[ -d "${f}" ]]; then
+        find "${f}" -type f \( -name '*.go' -o -name go.mod -o -name go.sum \) \
+          ! -name '*_test.go' ! -path '*/testdata/*'
+      else
+        echo "${f}"
+      fi
     done | LC_ALL=C sort | while IFS= read -r f; do
       echo "${f#"${ROOT_DIR}/"} $(native_sha256 < "${f}" | awk '{print $1}')"
     done
@@ -85,10 +104,14 @@ native_inputs_hash() {
 native_stamp() {
   local common="${ROOT_DIR}/scripts/libbox-common.sh"
   case "$1" in
-    android) native_inputs_hash "${common}" "${ROOT_DIR}/scripts/build-libbox.sh" "${EREBRUSPQ_DIR}" ;;
-    ios-libbox) native_inputs_hash "${common}" "${ROOT_DIR}/scripts/build-libbox-ios.sh" ;;
-    macos-libbox) native_inputs_hash "${common}" "${ROOT_DIR}/scripts/build-libbox-macos.sh" ;;
-    erebruspq) native_inputs_hash "${common}" "${ROOT_DIR}/scripts/build-erebruspq-apple.sh" "${EREBRUSPQ_DIR}" ;;
+    android) native_inputs_hash "ndk=${NDK_VERSION}" \
+      "${common}" "${ROOT_DIR}/scripts/build-libbox.sh" "${EREBRUSPQ_DIR}" ;;
+    ios-libbox) native_inputs_hash "" \
+      "${common}" "${ROOT_DIR}/scripts/build-libbox-ios.sh" ;;
+    macos-libbox) native_inputs_hash "macos=${EREBRUS_MACOS_DEPLOYMENT_TARGET}" \
+      "${common}" "${ROOT_DIR}/scripts/build-libbox-macos.sh" ;;
+    erebruspq) native_inputs_hash "ios=${EREBRUS_IOS_DEPLOYMENT_TARGET} macos=${EREBRUS_MACOS_DEPLOYMENT_TARGET}" \
+      "${common}" "${ROOT_DIR}/scripts/build-erebruspq-apple.sh" "${EREBRUSPQ_DIR}" ;;
     *) echo "native_stamp: unknown output $1" >&2; return 2 ;;
   esac
 }

@@ -104,15 +104,35 @@ builds with sealing on before a workspace sets `required`.
     access group.
 - **Builds.** Android's `libbox.aar` now binds `erebruspq` into the same Go
   runtime as sing-box. Each native build writes `<output>.stamp`, a hash of
-  its build scripts, pins and, for the bridge, `native/erebruspq`. The local
-  release scripts rebuild a library whose stamp is missing or different, so
-  they no longer ship one built from older sources. The first release build
-  after this change rebuilds every native library.
+  its build scripts, pins, the Go version, the NDK version or deployment
+  targets it was built for and, for the bridge, the Go sources of
+  `native/erebruspq`. Other files there, such as `.DS_Store` or tests, do not
+  change it. The local release scripts rebuild a library whose stamp is
+  missing or different, so they no longer ship one built from older sources
+  or other settings. The first release build after this change rebuilds every
+  native library.
   iOS and macOS link `Erebruspq.xcframework` into the Runner. Builds that
   include the bridge need Go 1.25 or 1.26. CI gains a bridge job that runs
   `gofmt`, `go vet` and `go test -race`. The Apple build job builds and
   caches the framework. A new Android job builds a debug APK with the bridge
   bound into `libbox.aar`.
+
+### Fixed
+
+- **A required tunnel could be stopped without its second read.** Two checks
+  that overlapped, such as a policy update during a sync, each counted an
+  unreadable tunnel as a miss. A sealed tunnel could then be stopped behind
+  the kill switch at once. Checks now share one run, and a second miss counts
+  only after the 10-second recheck delay.
+- **A node that refused a sealed key gets one more try.** The gateway answers
+  502 `PQ_UNAVAILABLE` when the node refused the sealed PSK, for example after
+  it rotated its recipient. The app now fetches the node again and seals once
+  more when its recipient or WireGuard key changed. Before, that connect went
+  classical, or under `required` was blocked until the next node refresh.
+- **iOS and macOS: a policy update during a connect could leave a stale
+  profile.** A start now runs in the same queue as the profile moves that
+  follow a policy write. A move can no longer save the copy it loaded over the
+  profile the start just wrote.
 
 ### Not covered
 
