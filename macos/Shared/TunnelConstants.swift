@@ -37,24 +37,52 @@ enum TunnelConfiguration {
         return "mixed-in"
     }
 
-    /// A missing key is closed. `bool(forKey:)` returns false when the key was
-    /// never written, which would let On Demand start a classical profile
-    /// before the app has published the workspace policy.
-    static var requiresSealed: Bool {
+    /// Nil when the flag was never written. An unreadable app group reads as required.
+    static var sealedRequirement: Bool? {
         guard let defaults = UserDefaults(suiteName: TunnelConstants.appGroup) else {
             return true
         }
-        guard defaults.object(forKey: policyKey) != nil else { return true }
+        guard defaults.object(forKey: policyKey) != nil else { return nil }
         return defaults.bool(forKey: policyKey)
     }
 
-    /// True only after the app has stored `true`. A missing key still closes
-    /// the extension, but it must not be treated as an order to delete a
-    /// classical profile the app has not judged yet.
+    /// `storeProfile` refuses a classical save when this is true. A missing
+    /// flag is true here. On Demand uses ``startable`` instead.
+    static var requiresSealed: Bool { sealedRequirement ?? true }
+
+    /// True only after the app has stored `true`. A missing key must not be
+    /// treated as an order to delete a classical profile the app has not
+    /// judged yet.
     static var requiresSealedExplicitly: Bool {
         guard let defaults = UserDefaults(suiteName: TunnelConstants.appGroup),
               defaults.object(forKey: policyKey) != nil else { return false }
         return defaults.bool(forKey: policyKey)
+    }
+
+    /// Starts [providerConfig]. A missing [sealedRequired] allows only an
+    /// inline profile. A keychain reference with a missing flag stays closed.
+    /// A sealed profile must be the keychain item named by its tag.
+    static func startable(
+        _ providerConfig: [String: Any],
+        sealedRequired: Bool?,
+        load: (String) throws -> String
+    ) throws -> (config: String, kind: String) {
+        let reference = providerConfig[referenceKey] as? String
+        let config: String
+        if let reference {
+            config = try load(reference)
+        } else if let inline = providerConfig[TunnelConstants.configKey] as? String {
+            config = inline
+        } else {
+            throw failure()
+        }
+        let kind = try TunnelConfiguration.kind(config)
+        let sealed = kind.hasPrefix("sealed-wg-")
+        let required = sealedRequired ?? (reference != nil)
+        if required && kind != "block" && !sealed { throw failure() }
+        // A sealed profile only ever comes from the keychain, under its tag.
+        if sealed && reference != kind { throw failure() }
+        return (config, kind)
     }
 
     /// True when the JSON carries a WireGuard private key or a PSK. An

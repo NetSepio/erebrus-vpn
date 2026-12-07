@@ -88,6 +88,13 @@ class VpnController extends GetxController {
   bool _startingClassical = false;
   Worker? _policyWorker;
 
+  /// Under `required`, a running tunnel whose kind could not be read is read
+  /// again after this delay. A second miss stops it: a sealed tunnel answers.
+  @visibleForTesting
+  Duration kindRecheckDelay = const Duration(seconds: 10);
+  Timer? _kindRecheck;
+  int _unreadableKindReads = 0;
+
   Future<String?> _fetchEgress() async {
     final tag = _sealedProbeTag;
     final installation = _probeInstallation;
@@ -234,9 +241,13 @@ class VpnController extends GetxController {
   void onInit() {
     super.onInit();
     _policyWorker = ever<QuantumPolicy>(PqServices.policy.policy, (policy) {
-      if (policy.isRequired &&
-          (_startingClassical || (isConnected && _sealedProbeTag == null))) {
+      if (!policy.isRequired) return;
+      if (_startingClassical) {
         unawaited(_stopForRequiredPolicy());
+      } else {
+        // The UI stage is not enough: a tunnel can be up natively while the
+        // stage shows an error, so ask the tunnel what it runs.
+        _recheckNativeTunnel();
       }
     });
     // Health monitoring follows the UI stage regardless of which path set it
@@ -429,6 +440,12 @@ class VpnController extends GetxController {
           await _stopForRequiredPolicy();
           return;
         }
+        // Read it again shortly instead; a second miss stops the tunnel.
+        if (liveKind == null && PqServices.policy.policy.value.isRequired) {
+          _unreadableKindReads = 1;
+          _kindRecheck?.cancel();
+          _kindRecheck = Timer(kindRecheckDelay, _recheckNativeTunnel);
+        }
       }
       final verifiedConnection =
           native == VpnStage.connected &&
@@ -553,6 +570,7 @@ class VpnController extends GetxController {
     _stageSub?.cancel();
     _statsSub?.cancel();
     _policyWorker?.dispose();
+    _kindRecheck?.cancel();
     _healthWorker?.dispose();
     _healthTimer?.cancel();
     _blockingWorker?.dispose();
@@ -568,9 +586,13 @@ class VpnController extends GetxController {
   Future<void> resetLocalVpnData() async {
     await disconnect().catchError((_) {});
     // The system copy of the tunnel config holds the private key and PSK too.
+    // The extension is relaxed only after that copy is gone. A failed wipe
+    // leaves the required flag in place so the leftover profile stays refused.
+    var tunnelCleared = true;
     try {
       await _engine.clearTunnelConfiguration();
     } catch (e) {
+      tunnelCleared = false;
       debugPrint('[VPN] clearing the saved tunnel config failed: $e');
     }
     selectedNode.value = null;
@@ -579,6 +601,7 @@ class VpnController extends GetxController {
     await _deleteStoredSecret(_kWgPrivate);
     await _deleteStoredSecret(_kWgPublic);
     await PqServices.psks.deleteAll();
+    if (tunnelCleared) await PqServices.policy.clear();
     await VpnSessionStore.clear();
   }
 
@@ -672,6 +695,8 @@ class VpnController extends GetxController {
     _startingClassical = false;
     _sealedProbeTag = null;
     _probeInstallation = Object();
+    _kindRecheck?.cancel();
+    _unreadableKindReads = 0;
     _cancelRequested = false;
     _wasConnected = false;
     _blockRecoveryUsed = false;
@@ -1070,6 +1095,8 @@ class VpnController extends GetxController {
     _startingClassical = false;
     _sealedProbeTag = null;
     _probeInstallation = Object();
+    _kindRecheck?.cancel();
+    _unreadableKindReads = 0;
     // Also aborts any connect() still running its transport loop.
     _cancelRequested = true;
     _preserveProxy = false;
@@ -1197,7 +1224,14 @@ class VpnController extends GetxController {
       activeTransport.value = null;
       _blockIfRequired();
       error.value = 'Connection health could not be verified';
-      if (PqServices.policy.policy.value.isRequired) {
+      // A sealed tunnel that lost egress has a network problem, not a policy
+      // breach. It stays up as it would under `preferred`, behind the kill
+      // switch when that is on. Stopping it would also turn On Demand off.
+      // An unread kind is the same case until the recheck: two egress misses
+      // must not disconnect it before that read comes back.
+      if (_unreadableKindReads > 0) return;
+      if (PqServices.policy.policy.value.isRequired &&
+          _sealedProbeTag == null) {
         unawaited(_stopForRequiredPolicy());
       } else if (_killSwitchEnabled) {
         unawaited(_engageKillSwitch());
@@ -1220,6 +1254,72 @@ class VpnController extends GetxController {
 
   bool _explicitlyUnsealed(String? kind) =>
       kind == SingboxConfigBuilder.localMixedInboundTag || kind == 'block';
+
+  /// Runs [_enforceRequiredOnNativeTunnel] from a worker or a timer, where
+  /// nothing awaits it: an error is logged, not left unhandled.
+  void _recheckNativeTunnel() {
+    unawaited(_enforceRequiredOnNativeTunnel().catchError((Object e) {
+      debugPrint('[PQ] native tunnel check failed (${e.runtimeType})');
+    }));
+  }
+
+  /// Under `required`, stops a native tunnel that is not sealed, whatever
+  /// the UI stage says: one left up after a failed health check, or adopted
+  /// with a kind that could not be read. A sealed tunnel is kept, and adopted
+  /// for its egress probe when the UI shows it connected. A kind that cannot
+  /// be read is read again after [kindRecheckDelay], and a second miss stops
+  /// the tunnel.
+  Future<void> _enforceRequiredOnNativeTunnel() async {
+    _kindRecheck?.cancel();
+    if (_syncingNative && _unreadableKindReads > 0) {
+      // The sync that scheduled this recheck may still be running. Dropping
+      // it here would leave the unread tunnel unchecked.
+      _kindRecheck = Timer(kindRecheckDelay, _recheckNativeTunnel);
+      return;
+    }
+    if (!PqServices.policy.policy.value.isRequired ||
+        _sealedProbeTag != null ||
+        _connectInProgress ||
+        _syncingNative ||
+        _userDisconnecting ||
+        killSwitchEngaging.value ||
+        killSwitchBlocking.value) {
+      return;
+    }
+    final generation = _generation;
+    final native = await _engine.stage().catchError(
+      (_) => VpnStage.disconnected,
+    );
+    if (generation != _generation) return;
+    if (native != VpnStage.connected) {
+      _unreadableKindReads = 0;
+      return;
+    }
+    final kind = await _readLiveKind();
+    if (generation != _generation ||
+        !PqServices.policy.policy.value.isRequired ||
+        _sealedProbeTag != null) {
+      return;
+    }
+    if (kind != null &&
+        kind.startsWith(SingboxConfigBuilder.sealedProbePrefix)) {
+      _unreadableKindReads = 0;
+      if (isConnected) {
+        _sealedProbeTag = kind;
+        _probeInstallation = Object();
+        pqSealedPskProven.value = false;
+        _sealedPskAwaitingProbe = true;
+        unawaited(_probeEgressIp());
+      }
+      return;
+    }
+    if (kind == null && ++_unreadableKindReads < 2) {
+      _kindRecheck = Timer(kindRecheckDelay, _recheckNativeTunnel);
+      return;
+    }
+    _unreadableKindReads = 0;
+    await _stopForRequiredPolicy();
+  }
 
   Future<void> _stopForRequiredPolicy() async {
     final wasProtected = isConnected || _wasConnected || _syncingNative;

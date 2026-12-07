@@ -23,8 +23,12 @@ class _Engine implements SingboxEngine {
   VpnStage current = VpnStage.disconnected;
   String? lastProfile;
   String? kind;
+  void Function()? onKindRead;
   @override
-  Future<String?> activeTunnelKind() async => kind;
+  Future<String?> activeTunnelKind() async {
+    onKindRead?.call();
+    return kind;
+  }
 
   @override
   Future<bool> prepare() async => true;
@@ -65,6 +69,13 @@ class _Engine implements SingboxEngine {
   @override
   Future<({String private, String public})> generateWireGuardKeyPair() async =>
       (private: _key, public: _key);
+
+  bool failClear = false;
+
+  @override
+  Future<void> clearTunnelConfiguration() async {
+    if (failClear) throw StateError('wipe failed');
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -206,6 +217,77 @@ void main() {
     expect(controller.pqLabelReason, PqReason.pqUnavailable);
   });
 
+  /// Two failed egress probes in a row, as the health monitor would see them.
+  Future<void> loseEgress() async {
+    engine.lastProfile = 'Dead';
+    for (var i = 0; i < 2; i++) {
+      await controller.syncWithNative();
+      await _flush();
+    }
+  }
+
+  test('required: a sealed tunnel that loses egress stays up', () async {
+    Get.find<AppSettingsController>().killSwitchEnabled.value = false;
+    await PqServices.policy.apply(_required);
+    await controller.connect(node: _node('Home'));
+    await _flush();
+    expect(controller.pqLabel, VpnPqLabel.pqPsk);
+    await loseEgress();
+    expect(controller.isConnected, isFalse);
+    expect(
+      engine.current,
+      VpnStage.connected,
+      reason: 'a network problem is not a policy breach; stopping would also turn On Demand off',
+    );
+  });
+
+  test('a policy refresh stops a classical tunnel the UI shows as failed', () async {
+    Get.find<AppSettingsController>().killSwitchEnabled.value = false;
+    await controller.connect(node: _node('Imported'), providedBundle: _bundle(sealed: false), clientPrivateKey: _key);
+    await _flush();
+    await loseEgress();
+    expect(controller.isConnected, isFalse);
+    expect(engine.current, VpnStage.connected);
+    await PqServices.policy.apply(_required);
+    await _flush();
+    expect(engine.current, VpnStage.disconnected);
+    expect(controller.pqLabelReason, PqReason.pqUnavailable);
+  });
+
+  test('a policy refresh keeps a sealed tunnel the UI shows as failed', () async {
+    Get.find<AppSettingsController>().killSwitchEnabled.value = false;
+    await controller.connect(node: _node('Home'));
+    await _flush();
+    await loseEgress();
+    expect(controller.isConnected, isFalse);
+    await PqServices.policy.apply(_required);
+    await _flush();
+    expect(engine.current, VpnStage.connected);
+  });
+
+  test('sign-out forgets the workspace policy', () async {
+    final published = <bool>[];
+    PqServices.policy = QuantumPolicyStore(publishNative: (r) async => published.add(r));
+    await PqServices.policy.apply(_required);
+    await controller.resetLocalVpnData();
+    expect(PqServices.policy.policy.value.isRequired, isFalse);
+    expect(published.last, isFalse);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('pq.policy.v1'), isNull);
+  });
+
+  test('sign-out keeps a required policy when the saved profile stays', () async {
+    final published = <bool>[];
+    PqServices.policy = QuantumPolicyStore(publishNative: (r) async => published.add(r));
+    await PqServices.policy.apply(_required);
+    engine.failClear = true;
+    await controller.resetLocalVpnData();
+    expect(PqServices.policy.policy.value.isRequired, isTrue);
+    expect(published.last, isTrue);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('pq.policy.v1'), isNotNull);
+  });
+
   group('an adopted session', () {
     Future<void> adopt({required bool sealedPsk}) async {
       controller.onClose();
@@ -269,6 +351,21 @@ void main() {
       expect(controller.pqLabelReason, PqReason.pqUnavailable);
     });
 
+    test('under required, egress failures leave an unread tunnel up', () async {
+      Get.find<AppSettingsController>().killSwitchEnabled.value = true;
+      controller.kindRecheckDelay = const Duration(seconds: 30);
+      await PqServices.policy.apply(_required);
+      engine.current = VpnStage.connected;
+      engine.kind = null;
+      engine.lastProfile = 'Dead';
+      await controller.syncWithNative();
+      await _flush();
+      await controller.syncWithNative();
+      await _flush();
+      expect(engine.current, VpnStage.connected);
+      expect(controller.killSwitchBlocking.value, isFalse);
+    });
+
     test('under required, an unreadable kind does not tear the tunnel down', () async {
       Get.find<AppSettingsController>().killSwitchEnabled.value = true;
       await PqServices.policy.apply(_required);
@@ -279,6 +376,53 @@ void main() {
       expect(engine.current, VpnStage.connected);
       expect(controller.killSwitchBlocking.value, isFalse);
       expect(controller.pqLabel, isNot(VpnPqLabel.pqPsk));
+    });
+
+    // Each unreadable read retries for about 300 ms.
+    const settle = Duration(milliseconds: 700);
+
+    test('under required, a kind that stays unreadable is stopped on the recheck', () async {
+      Get.find<AppSettingsController>().killSwitchEnabled.value = false;
+      controller.kindRecheckDelay = const Duration(milliseconds: 10);
+      await PqServices.policy.apply(_required);
+      engine.current = VpnStage.connected;
+      engine.kind = null;
+      await controller.syncWithNative();
+      expect(engine.current, VpnStage.connected);
+      await Future<void>.delayed(settle);
+      await _flush();
+      expect(engine.current, VpnStage.disconnected);
+      expect(controller.pqLabel, VpnPqLabel.blocked);
+      expect(controller.pqLabelReason, PqReason.pqUnavailable);
+    });
+
+    test('under required, a kind that reads as sealed on the recheck is kept and proven', () async {
+      Get.find<AppSettingsController>().killSwitchEnabled.value = false;
+      controller.kindRecheckDelay = const Duration(milliseconds: 10);
+      await PqServices.policy.apply(_required);
+      engine.current = VpnStage.connected;
+      engine.kind = null;
+      await controller.syncWithNative();
+      engine.kind = 'sealed-wg-example';
+      await Future<void>.delayed(settle);
+      await _flush();
+      expect(engine.current, VpnStage.connected);
+      expect(controller.pqLabel, VpnPqLabel.pqPsk);
+    });
+
+    test('a disconnect cancels a pending recheck', () async {
+      Get.find<AppSettingsController>().killSwitchEnabled.value = false;
+      controller.kindRecheckDelay = const Duration(milliseconds: 10);
+      await PqServices.policy.apply(_required);
+      engine.current = VpnStage.connected;
+      engine.kind = null;
+      await controller.syncWithNative();
+      await controller.disconnect();
+      var reads = 0;
+      engine.onKindRead = () => reads++;
+      await Future<void>.delayed(settle);
+      await _flush();
+      expect(reads, 0);
     });
   });
 }

@@ -52,7 +52,44 @@ class QuantumPolicyStore {
       policy.value = QuantumPolicy.fromJson(const {});
       stale.value = true;
     }
-    await publishNative?.call(policy.value.isRequired);
+    // main() awaits this before the first frame, so a failed native write
+    // must not throw: the app would never start. The policy stays in force
+    // here and is marked stale. Every successful refresh publishes it again.
+    try {
+      await publishNative?.call(policy.value.isRequired);
+    } catch (e) {
+      debugPrint('[PQ] could not publish the extension policy (${e.runtimeType})');
+      stale.value = true;
+    }
+  }
+
+  /// Forgets the cached policy after the saved tunnel profile is gone. The
+  /// next account's policy comes from its own profile. A delete that does not
+  /// stick leaves the cached policy and the extension flag alone, so a
+  /// leftover classical profile is not treated as allowed.
+  Future<void> clear() async {
+    await load();
+    if (!await _remove()) {
+      stale.value = true;
+      return;
+    }
+    policy.value = QuantumPolicy.defaults;
+    stale.value = false;
+    try {
+      await publishNative?.call(false);
+    } catch (e) {
+      debugPrint('[PQ] could not relax the extension policy (${e.runtimeType})');
+      stale.value = true;
+    }
+  }
+
+  Future<bool> _remove() async {
+    try {
+      return await (await _prefs()).remove(_key);
+    } catch (e) {
+      debugPrint('[PQ] policy cache not removed (${e.runtimeType})');
+      return false;
+    }
   }
 
   Future<bool> _write(QuantumPolicy value) async {

@@ -43,31 +43,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func startTunnelAsync(options: [String: NSObject]?) async throws {
         let proto = protocolConfiguration as? NETunnelProviderProtocol
         let providerConfig = proto?.providerConfiguration ?? [:]
-        let config: String
-        let fromKeychain: Bool
-        if let id = providerConfig[TunnelConfiguration.referenceKey] as? String {
-            config = try TunnelConfiguration.load(id: id)
-            fromKeychain = true
-        } else if let saved = providerConfig[TunnelConstants.configKey] as? String,
-                  !TunnelConfiguration.containsKeyMaterial(saved) {
-            config = saved
-            fromKeychain = false
-        } else {
-            // An inline profile that still holds a private key or a PSK is
-            // refused. The app moves those into the keychain on its next launch.
-            throw TunnelConfiguration.failure()
-        }
-        let kind = try TunnelConfiguration.kind(config)
-        if TunnelConfiguration.containsKeyMaterial(config) && !fromKeychain {
-            throw TunnelConfiguration.failure()
-        }
-        let sealed = kind.hasPrefix("sealed-wg-")
-        if TunnelConfiguration.requiresSealed && kind != "block" && !sealed {
-            throw TunnelConfiguration.failure()
-        }
-        if sealed && (providerConfig[TunnelConfiguration.referenceKey] as? String != kind) {
-            throw TunnelConfiguration.failure()
-        }
+        let (config, kind) = try TunnelConfiguration.startable(
+            providerConfig,
+            sealedRequired: TunnelConfiguration.sealedRequirement,
+            load: { try TunnelConfiguration.load(id: $0) }
+        )
 
         let profileName = (providerConfig[TunnelConstants.profileNameKey] as? String) ?? "Erebrus"
         log.info("startTunnel profile=\(profileName, privacy: .public) bytes=\(config.utf8.count, privacy: .public)")

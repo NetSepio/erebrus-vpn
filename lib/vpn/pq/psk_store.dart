@@ -31,11 +31,26 @@ class PskStore {
       accountName: 'io.erebrus.vpn.pq',
       accessibility: KeychainAccessibility.first_unlock_this_device,
       synchronizable: false,
-      usesDataProtectionKeychain: false,
+      // The file-based login keychain ignores "this device only" and goes into
+      // Time Machine and Migration Assistant copies. The data protection
+      // keychain honours it; the Runner's keychain-access-groups entitlement
+      // lets it in.
+      usesDataProtectionKeychain: true,
     ),
   );
 
+  /// The login keychain, where PSKs written before the data-protection switch
+  /// still sit. Queries without this flag no longer see them.
+  static const MacOsOptions _legacyMacOptions = MacOsOptions(
+    accountName: 'io.erebrus.vpn.pq',
+    accessibility: KeychainAccessibility.first_unlock_this_device,
+    synchronizable: false,
+    usesDataProtectionKeychain: false,
+  );
+
   final FlutterSecureStorage _storage;
+  bool _legacySwept = false;
+  bool? _macLegacyDistinct;
 
   /// Key names only (no secrets), so [deleteAll] can find every entry.
   static const _indexKey = 'erebrus_pq_psk_index';
@@ -48,6 +63,7 @@ class PskStore {
     required String wgPublicKey,
   }) async {
     try {
+      await _sweepLegacyMacOs();
       final v = await _storage.read(key: keyFor(nodeId, wgPublicKey));
       return (v == null || v.isEmpty) ? null : v;
     } catch (e) {
@@ -65,12 +81,14 @@ class PskStore {
   }) async {
     final key = keyFor(nodeId, wgPublicKey);
     try {
+      await _sweepLegacyMacOs();
       final prefs = await SharedPreferences.getInstance();
       final index = prefs.getStringList(_indexKey) ?? <String>[];
       if (!index.contains(key) && !await prefs.setStringList(_indexKey, [...index, key])) {
         return false;
       }
       await _storage.write(key: key, value: psk);
+      await _retireLegacyMacItem(key);
       return true;
     } catch (e) {
       debugPrint('[PQ] PSK store write failed (${e.runtimeType})');
@@ -83,6 +101,7 @@ class PskStore {
 
   /// Deletes every PSK for [wgPublicKey], on any node (key rotation).
   Future<void> deleteForClientKey(String wgPublicKey) async {
+    await _sweepLegacyMacOs();
     final prefs = await SharedPreferences.getInstance();
     final index = prefs.getStringList(_indexKey) ?? const <String>[];
     for (final key in index.where((k) => k.endsWith('_$wgPublicKey'))) {
@@ -91,6 +110,7 @@ class PskStore {
   }
 
   Future<void> deleteAll() async {
+    await _sweepLegacyMacOs();
     final prefs = await SharedPreferences.getInstance();
     final index = prefs.getStringList(_indexKey) ?? const <String>[];
     for (final key in index) {
@@ -101,8 +121,64 @@ class PskStore {
     }
   }
 
+  /// Copies an indexed login-keychain PSK into the data-protection keychain
+  /// and deletes the login copy, which Time Machine would otherwise keep.
+  /// A store that ignores the keychain flag is left untouched.
+  Future<void> _sweepLegacyMacOs() async {
+    if (_legacySwept) return;
+    if (!await _macLegacyKeychainIsDistinct()) {
+      _legacySwept = true;
+      return;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final index = List<String>.from(prefs.getStringList(_indexKey) ?? const <String>[]);
+    var ok = true;
+    for (final key in index) {
+      if (!await _retireLegacyMacItem(key)) ok = false;
+    }
+    if (ok) _legacySwept = true;
+  }
+
+  Future<bool> _macLegacyKeychainIsDistinct() async {
+    final known = _macLegacyDistinct;
+    if (known != null) return known;
+    if (defaultTargetPlatform != TargetPlatform.macOS) {
+      return _macLegacyDistinct = false;
+    }
+    const probeKey = 'erebrus_pq_psk_keychain_probe';
+    try {
+      await _storage.write(key: probeKey, value: '1');
+      final legacy = await _storage.read(key: probeKey, mOptions: _legacyMacOptions);
+      await _storage.delete(key: probeKey);
+      await _storage.delete(key: probeKey, mOptions: _legacyMacOptions);
+      return _macLegacyDistinct = legacy != '1';
+    } catch (e) {
+      debugPrint('[PQ] legacy PSK keychain probe failed (${e.runtimeType})');
+      return _macLegacyDistinct = false;
+    }
+  }
+
+  Future<bool> _retireLegacyMacItem(String key) async {
+    if (!await _macLegacyKeychainIsDistinct()) return true;
+    try {
+      final legacy = await _storage.read(key: key, mOptions: _legacyMacOptions);
+      if (legacy != null && legacy.isNotEmpty) {
+        final current = await _storage.read(key: key);
+        if (current == null || current.isEmpty) {
+          await _storage.write(key: key, value: legacy);
+        }
+      }
+      await _storage.delete(key: key, mOptions: _legacyMacOptions);
+      return true;
+    } catch (e) {
+      debugPrint('[PQ] legacy PSK keychain cleanup failed (${e.runtimeType})');
+      return false;
+    }
+  }
+
   Future<void> _deleteKey(String key) async {
     try {
+      await _retireLegacyMacItem(key);
       await _storage.delete(key: key);
     } catch (e) {
       debugPrint('[PQ] PSK store delete failed (${e.runtimeType})');

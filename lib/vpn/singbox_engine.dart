@@ -273,15 +273,17 @@ class SingboxEngine {
 
   /// Empties the tunnel configuration saved in the system VPN settings on iOS
   /// and macOS, where it holds the WireGuard private key and any sealed PSK.
-  /// Other platforms keep no such copy.
+  /// Other platforms keep no such copy. A failed clear throws: sign-out must
+  /// not relax a required policy while that profile is still installed.
   Future<void> clearTunnelConfiguration() async {
     if (!PlatformCapabilities.isIOS && !PlatformCapabilities.isMacOS) return;
     try {
-      await _method.invokeMethod<bool>('clearConfiguration');
+      final cleared = await _method.invokeMethod<bool>('clearConfiguration');
+      if (cleared != true) {
+        throw StateError('saved tunnel was not cleared');
+      }
     } on MissingPluginException {
-      return;
-    } on PlatformException catch (e) {
-      debugPrint('[SingboxEngine] clearConfiguration failed: $e');
+      throw StateError('saved tunnel could not be cleared');
     }
   }
 

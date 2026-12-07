@@ -13,6 +13,9 @@ final class TunnelManager {
     private var currentManager: NETunnelProviderManager?
     private weak var observedConnection: NEVPNConnection?
 
+    private let migrationLock = NSLock()
+    private var legacyMigration: Task<Void, Never>?
+
     private init() {}
 
     deinit {
@@ -25,7 +28,7 @@ final class TunnelManager {
         await MainActor.run { lastError = nil }
         do {
             _ = try await loadOrCreateManager()
-            await migrateLegacyInlineSecrets()
+            await migrateLegacyProfile().value
             return true
         } catch {
             await MainActor.run { lastError = error.localizedDescription }
@@ -46,6 +49,7 @@ final class TunnelManager {
 
     private func startTunnel(config: String, profileName: String) async throws {
         setStage("connecting")
+        await settleLegacyMigration()
         let manager = try await loadOrCreateManager()
 
         // An existing On Demand rule can start this profile as soon as its
@@ -90,6 +94,7 @@ final class TunnelManager {
 
     func stop() async {
         setStage("disconnecting")
+        await settleLegacyMigration()
         guard let manager = try? await loadManager() else {
             setStage("disconnected")
             return
@@ -109,6 +114,7 @@ final class TunnelManager {
     /// no longer points at it. A missing profile is still a failure: sign-out
     /// must not report success while an inline key remains.
     func clearConfiguration() async throws {
+        await settleLegacyMigration()
         var keychainError: Error?
         do {
             try TunnelConfiguration.clear()
@@ -162,10 +168,47 @@ final class TunnelManager {
         return saved
     }
 
+    /// Moves an inline profile after a policy write that landed. A failed
+    /// write leaves the profile where it is.
+    func policyWritten(saved: Bool) {
+        guard saved else { return }
+        migrateLegacyProfile()
+    }
+
+    /// Runs the move after any move already running, and records it so the
+    /// methods that save the preference can wait for it.
+    @discardableResult
+    private func migrateLegacyProfile() -> Task<Void, Never> {
+        migrationLock.lock()
+        defer { migrationLock.unlock() }
+        let previous = legacyMigration
+        let task = Task {
+            await previous?.value
+            await self.migrateLegacyInlineSecrets()
+        }
+        legacyMigration = task
+        return task
+    }
+
+    /// A move saves the copy of the preference it loaded, so a save made while
+    /// it runs (a new profile, On Demand turned off, sign-out) could be
+    /// overwritten by the older copy. Every other save waits for it first.
+    private func settleLegacyMigration() async {
+        await pendingLegacyMigration()?.value
+    }
+
+    private func pendingLegacyMigration() -> Task<Void, Never>? {
+        migrationLock.lock()
+        defer { migrationLock.unlock() }
+        return legacyMigration
+    }
+
     /// Moves a preference that still embeds a private key or a PSK into the
     /// keychain. A classical profile is stripped, not started, while the
     /// workspace requires a sealed key.
     private func migrateLegacyInlineSecrets() async {
+        // A missing flag must keep the older inline profile startable.
+        guard TunnelConfiguration.sealedRequirement != nil else { return }
         guard let manager = try? await loadManager(),
               let proto = manager.protocolConfiguration as? NETunnelProviderProtocol,
               var saved = proto.providerConfiguration,
@@ -194,6 +237,7 @@ final class TunnelManager {
     /// successfully saved provider configuration is reused, so no gateway call
     /// is required when iOS starts the extension in the background.
     func setOnDemandEnabled(_ enabled: Bool) async -> Bool {
+        await settleLegacyMigration()
         guard let manager = try? await loadManager() else { return false }
         if enabled {
             let connect = NEOnDemandRuleConnect()

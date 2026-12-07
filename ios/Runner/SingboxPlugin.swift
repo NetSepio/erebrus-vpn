@@ -70,7 +70,9 @@ final class SingboxBridge {
           }
           defaults.set(required, forKey: TunnelConfiguration.policyKey)
           let stored = defaults.object(forKey: TunnelConfiguration.policyKey) as? Bool
-          result(defaults.synchronize() && stored == required)
+          let saved = defaults.synchronize() && stored == required
+          TunnelManager.shared.policyWritten(saved: saved)
+          result(saved)
       case "stage":
         result(self.stage)
       case "genWgKeys":

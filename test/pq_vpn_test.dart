@@ -10,10 +10,16 @@ import 'package:erebrus_vpn/vpn/pq/psk_store.dart';
 import 'package:erebrus_vpn/vpn/pq/quantum_policy_store.dart';
 import 'package:erebrus_vpn/vpn/pq/sealed_provisioner.dart';
 import 'package:erebrus_vpn/vpn/vpn_models.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_secure_storage/test/test_flutter_secure_storage_platform.dart';
+// ignore: depend_on_referenced_packages
+import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 // Erebrus Quantum, VPN side (docs/PQ_PLAN.md V2–V4). The SealPSK cryptography
 // itself is tested in Go (native/erebruspq); these tests cover what Dart does
@@ -985,6 +991,24 @@ void main() {
       },
     );
 
+    test('a macOS login-keychain PSK is copied and the login copy is deleted', () async {
+      final split = _SplitKeychain();
+      final key = PskStore.keyFor('n1', 'k1');
+      split.legacy[key] = _psk;
+      FlutterSecureStoragePlatform.instance = split;
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setStringList('erebrus_pq_psk_index', [key]);
+        expect(await PskStore().read(nodeId: 'n1', wgPublicKey: 'k1'), _psk);
+        expect(split.legacy.containsKey(key), isFalse);
+        expect(split.current[key], _psk);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+        FlutterSecureStorage.setMockInitialValues({});
+      }
+    });
+
     test('the plain-preferences index never holds a PSK', () async {
       await PskStore().write(nodeId: 'n1', wgPublicKey: 'k1', psk: _psk);
       final prefs = await SharedPreferences.getInstance();
@@ -1059,6 +1083,53 @@ void main() {
       await s.apply(null);
       expect(s.policy.value, QuantumPolicy.defaults);
     });
+
+    test('a failed native write at launch keeps the cache in force, stale', () async {
+      await QuantumPolicyStore().apply(_required);
+      final s = QuantumPolicyStore(
+        publishNative: (_) async => throw StateError('no app group'),
+      );
+      // main() awaits this before the first frame: it must not throw.
+      await s.load();
+      expect(s.policy.value, _required);
+      expect(s.stale.value, isTrue);
+    });
+
+    test('clear forgets the cache and relaxes the extension', () async {
+      final published = <bool>[];
+      final s = QuantumPolicyStore(publishNative: (r) async => published.add(r));
+      await s.apply(_required);
+      await s.clear();
+      expect(s.policy.value, QuantumPolicy.defaults);
+      expect(s.stale.value, isFalse);
+      expect(published.last, isFalse);
+      final again = QuantumPolicyStore();
+      await again.load();
+      expect(again.policy.value, QuantumPolicy.defaults);
+    });
+
+    test('clear keeps a required policy when the cache delete does not stick', () async {
+      final published = <bool>[];
+      SharedPreferences.setMockInitialValues({});
+      SharedPreferencesStorePlatform.instance = _KeepPolicyStore({
+        'flutter.pq.policy.v1': jsonEncode(_required.toJson()),
+      });
+      final s = QuantumPolicyStore(publishNative: (r) async => published.add(r));
+      await s.load();
+      await s.clear();
+      expect(s.policy.value.isRequired, isTrue);
+      expect(s.stale.value, isTrue);
+      expect(published.last, isTrue);
+    });
+
+    test('clear still resets the policy when the native write fails', () async {
+      final s = QuantumPolicyStore(publishNative: (required) async {
+        if (!required) throw StateError('no app group');
+      });
+      await s.apply(_required);
+      await s.clear();
+      expect(s.policy.value, QuantumPolicy.defaults);
+    });
   });
 
   group('PSK sealer channel', () {
@@ -1120,6 +1191,46 @@ void main() {
 
 Matcher _blocked(String reason) =>
     isA<PqBlockedException>().having((e) => e.reason, 'reason', reason);
+
+class _KeepPolicyStore extends InMemorySharedPreferencesStore {
+  _KeepPolicyStore(super.data) : super.withData();
+
+  @override
+  Future<bool> remove(String key) async => false;
+}
+
+class _SplitKeychain extends TestFlutterSecureStoragePlatform {
+  _SplitKeychain() : super({});
+
+  final legacy = <String, String>{};
+  final current = <String, String>{};
+
+  Map<String, String> _bucket(Map<String, String> options) =>
+      options['usesDataProtectionKeychain'] == 'false' ? legacy : current;
+
+  @override
+  Future<void> delete({
+    required String key,
+    required Map<String, String> options,
+  }) async {
+    _bucket(options).remove(key);
+  }
+
+  @override
+  Future<String?> read({
+    required String key,
+    required Map<String, String> options,
+  }) async => _bucket(options)[key];
+
+  @override
+  Future<void> write({
+    required String key,
+    required String value,
+    required Map<String, String> options,
+  }) async {
+    _bucket(options)[key] = value;
+  }
+}
 
 class _Req {
   _Req(this.method, this.path, this.body);

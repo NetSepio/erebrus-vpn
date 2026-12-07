@@ -136,6 +136,23 @@ to extend. Per V3 nothing was added; see "Decisions needed".
    paths unavailable until the apps merge. AI currently fails closed (no
    tunnel is ever assumed).
 3. **iOS `providerConfiguration`.** The PSK and the WireGuard private key both
-   sit in the tunnel's saved configuration until a reset clears it. Moving both
-   to a shared Keychain access group is separate work. Windows and Linux keep
-   the sing-box config on disk the same way.
+   sat in the tunnel's saved configuration until a reset cleared it. On iOS
+   and macOS this branch now keeps the profile in a device-only Keychain item
+   shared with the extension, and the preference holds only a reference
+   (`TunnelConfiguration`, `ios|macos/Shared/TunnelConstants.swift`).
+
+   **Upgrade.** A profile that an older version saved inline still starts. On
+   Demand launches the new extension after a background update, before the app
+   has run, so refusing that profile would leave the device with no VPN until
+   the user opened the app. The trade-off: until the new app has run, the
+   extension cannot see the workspace policy, so that profile starts even in
+   a workspace that requires a sealed key. Once a policy write succeeds, the
+   policy check applies to it. The app moves it to the Keychain then, and
+   drops it instead when the policy requires a sealed key. A write that does
+   not land leaves the inline profile in place. A move that fails is retried
+   on the next successful write and before the next connect. Sign-out relaxes
+   the extension only after the saved profile is gone. A policy flag the app has never written counts as
+   "not required" only for such an inline profile. For a profile in the
+   Keychain, which this version saved after writing the flag, a missing flag
+   still counts as required. Windows and Linux keep the sing-box config on
+   disk the same way.
