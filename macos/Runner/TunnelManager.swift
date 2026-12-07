@@ -176,6 +176,7 @@ final class TunnelManager {
         let task = Task {
             await previous?.value
             await self.migrateLegacyInlineSecrets()
+            await self.disableUnstartableOnDemand()
         }
         legacyMigration = task
         return task
@@ -227,6 +228,11 @@ final class TunnelManager {
     func setOnDemandEnabled(_ enabled: Bool) async -> Bool {
         await settleLegacyMigration()
         guard let manager = try? await loadManager() else { return false }
+        if enabled && !Self.profileStartable(manager) {
+            NSLog("[TunnelManager] On Demand left off: the saved profile cannot start")
+            await turnOffOnDemand(manager)
+            return false
+        }
         if enabled {
             let connect = NEOnDemandRuleConnect()
             connect.interfaceTypeMatch = .any
@@ -242,6 +248,41 @@ final class TunnelManager {
         } catch {
             NSLog("[TunnelManager] on-demand update failed: \(error)")
             return false
+        }
+    }
+
+    /// True when the extension would start the saved profile. An empty
+    /// profile (after sign-out) and a classical one under a required policy
+    /// are refused there, and On Demand would relaunch them on every network
+    /// change.
+    private static func profileStartable(_ manager: NETunnelProviderManager) -> Bool {
+        guard let proto = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              let saved = proto.providerConfiguration else { return false }
+        return (try? TunnelConfiguration.startable(
+            saved,
+            sealedRequired: TunnelConfiguration.sealedRequirement,
+            load: { try TunnelConfiguration.load(id: $0) }
+        )) != nil
+    }
+
+    /// Runs after a policy write and at launch: a profile the new policy
+    /// refuses must not stay under On Demand.
+    private func disableUnstartableOnDemand() async {
+        guard let manager = try? await loadManager(),
+              manager.isOnDemandEnabled,
+              !Self.profileStartable(manager) else { return }
+        NSLog("[TunnelManager] On Demand turned off: the saved profile cannot start")
+        await turnOffOnDemand(manager)
+    }
+
+    private func turnOffOnDemand(_ manager: NETunnelProviderManager) async {
+        guard manager.isOnDemandEnabled || !(manager.onDemandRules ?? []).isEmpty else { return }
+        manager.isOnDemandEnabled = false
+        manager.onDemandRules = []
+        do {
+            try await manager.saveToPreferences()
+        } catch {
+            NSLog("[TunnelManager] could not turn On Demand off: \(error)")
         }
     }
 

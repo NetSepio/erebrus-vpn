@@ -40,8 +40,12 @@ class _Engine implements SingboxEngine {
   bool get isBlocking => false;
   @override
   Future<VpnStage> stage() async => current;
+  /// Replaces the verification when set; a test can change the policy
+  /// while a sync waits here.
+  Future<bool> Function()? onVerify;
   @override
-  Future<bool> verifyConnection() async => current == VpnStage.connected;
+  Future<bool> verifyConnection() async =>
+      onVerify != null ? await onVerify!() : current == VpnStage.connected;
   @override
   Future<bool> verifyBlocking() async => false;
   @override
@@ -289,7 +293,10 @@ void main() {
   });
 
   group('an adopted session', () {
-    Future<void> adopt({required bool sealedPsk}) async {
+    Future<void> adopt({
+      required bool sealedPsk,
+      void Function()? beforeSync,
+    }) async {
       controller.onClose();
       await VpnSessionStore.save(
         node: _node('Home'),
@@ -306,6 +313,7 @@ void main() {
       engine.lastProfile = 'Erebrus · Home';
       engine.kind = sealedPsk ? 'sealed-wg-example' : 'mixed-in';
       controller = build();
+      beforeSync?.call();
       await controller.syncWithNative();
     }
 
@@ -408,6 +416,62 @@ void main() {
       await _flush();
       expect(engine.current, VpnStage.connected);
       expect(controller.pqLabel, VpnPqLabel.pqPsk);
+    });
+
+    test('a required policy that lands during a sync is checked when it ends', () async {
+      Get.find<AppSettingsController>().killSwitchEnabled.value = true;
+      // The sync reads the classical kind under preferred, then the policy
+      // changes while it verifies, and verification fails, so the sync
+      // leaves the tunnel up with the UI showing an error. The follow-up
+      // stop must still engage the kill switch: a cold start has not marked
+      // the tunnel protected, and verifyBlocking never succeeds here, so a
+      // plain disconnect would look the same without this watch.
+      var engaged = false;
+      engine.onVerify = () async {
+        await PqServices.policy.apply(_required);
+        await _flush();
+        return false;
+      };
+      late final Worker watch;
+      await adopt(
+        sealedPsk: false,
+        beforeSync: () {
+          watch = ever<bool>(
+            controller.killSwitchEngaging,
+            (v) => engaged |= v,
+          );
+        },
+      );
+      await _flush();
+      watch.dispose();
+      expect(engaged, isTrue);
+      expect(engine.current, VpnStage.disconnected);
+      expect(controller.pqLabelReason, PqReason.pqUnavailable);
+    });
+
+    test('a downgrade drops a pending unread-kind recheck', () async {
+      Get.find<AppSettingsController>().killSwitchEnabled.value = true;
+      controller.kindRecheckDelay = const Duration(seconds: 30);
+      await PqServices.policy.apply(_required);
+      engine.current = VpnStage.connected;
+      engine.kind = null;
+      await controller.syncWithNative();
+      await _flush();
+      await PqServices.policy.apply(QuantumPolicy.defaults);
+      await _flush();
+      var engaged = false;
+      final watch = ever<bool>(controller.killSwitchEngaging, (v) => engaged |= v);
+      engine.lastProfile = 'Dead';
+      await controller.syncWithNative();
+      await _flush();
+      await controller.syncWithNative();
+      await _flush();
+      watch.dispose();
+      expect(
+        engaged,
+        isTrue,
+        reason: 'under preferred, lost egress engages the kill switch',
+      );
     });
 
     test('a disconnect cancels a pending recheck', () async {

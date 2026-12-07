@@ -95,6 +95,11 @@ class VpnController extends GetxController {
   Timer? _kindRecheck;
   int _unreadableKindReads = 0;
 
+  /// Set when a required policy arrives while [syncWithNative] runs. That
+  /// sync may have judged the tunnel under the old policy, so the check runs
+  /// again when it ends.
+  bool _policyCheckAfterSync = false;
+
   Future<String?> _fetchEgress() async {
     final tag = _sealedProbeTag;
     final installation = _probeInstallation;
@@ -241,7 +246,14 @@ class VpnController extends GetxController {
   void onInit() {
     super.onInit();
     _policyWorker = ever<QuantumPolicy>(PqServices.policy.policy, (policy) {
-      if (!policy.isRequired) return;
+      if (!policy.isRequired) {
+        // A pending unread-kind recheck no longer applies. Left set, it
+        // would keep lost egress from engaging the kill switch.
+        _kindRecheck?.cancel();
+        _unreadableKindReads = 0;
+        _policyCheckAfterSync = false;
+        return;
+      }
       if (_startingClassical) {
         unawaited(_stopForRequiredPolicy());
       } else {
@@ -526,6 +538,21 @@ class VpnController extends GetxController {
     } finally {
       _syncingNative = false;
       await _drainUnexpectedDrop();
+      if (_policyCheckAfterSync) {
+        _policyCheckAfterSync = false;
+        // An armed recheck already covers an unread kind; running it now
+        // would count its second read too early. Otherwise wait for the
+        // stop: a fire-and-forget check runs after this flag is cleared, and
+        // a cold start has not marked the tunnel protected, so the kill
+        // switch would not engage.
+        if (_kindRecheck?.isActive != true) {
+          try {
+            await _enforceRequiredOnNativeTunnel();
+          } catch (e) {
+            debugPrint('[PQ] native tunnel check failed (${e.runtimeType})');
+          }
+        }
+      }
     }
   }
 
@@ -1271,10 +1298,15 @@ class VpnController extends GetxController {
   /// the tunnel.
   Future<void> _enforceRequiredOnNativeTunnel() async {
     _kindRecheck?.cancel();
-    if (_syncingNative && _unreadableKindReads > 0) {
-      // The sync that scheduled this recheck may still be running. Dropping
-      // it here would leave the unread tunnel unchecked.
-      _kindRecheck = Timer(kindRecheckDelay, _recheckNativeTunnel);
+    if (_syncingNative) {
+      // Dropping the check here would leave the tunnel unchecked: the sync
+      // that scheduled this recheck may still be running, or the sync read
+      // the tunnel before the policy changed.
+      if (_unreadableKindReads > 0) {
+        _kindRecheck = Timer(kindRecheckDelay, _recheckNativeTunnel);
+      } else {
+        _policyCheckAfterSync = true;
+      }
       return;
     }
     if (!PqServices.policy.policy.value.isRequired ||
@@ -1318,11 +1350,16 @@ class VpnController extends GetxController {
       return;
     }
     _unreadableKindReads = 0;
-    await _stopForRequiredPolicy();
+    // native was read as connected above. On a cold start the UI flags are
+    // still false, and this can run after sync has cleared _syncingNative.
+    await _stopForRequiredPolicy(nativeWasConnected: true);
   }
 
-  Future<void> _stopForRequiredPolicy() async {
-    final wasProtected = isConnected || _wasConnected || _syncingNative;
+  /// [nativeWasConnected] records an OS tunnel the caller already observed.
+  /// The UI flags can all be false once sync has finished a cold start.
+  Future<void> _stopForRequiredPolicy({bool nativeWasConnected = false}) async {
+    final wasProtected =
+        nativeWasConnected || isConnected || _wasConnected || _syncingNative;
     final generation = _generation + 1;
     final stopping = disconnect();
     pqBlockedReason.value = PqReason.pqUnavailable;

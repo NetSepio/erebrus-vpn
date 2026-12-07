@@ -169,6 +169,12 @@ The script prints TestFlight / App Store upload steps after Apple builds.
 Useful flags: `--skip-tests`, `--skip-verify`, single targets
 (`android`, `ios`, `macos`, `ubuntu`, …). See `./scripts/build-all-release.sh --list`.
 
+Native libraries (`libbox.aar`, `Libbox.xcframework`, `Erebruspq.xcframework`)
+are rebuilt when missing or out of date. Each build writes `<output>.stamp`, a
+hash of its build scripts, pins and, for the bridge, `native/erebruspq`; a
+library with no stamp or a different one is rebuilt. `--skip-libbox` fails
+instead of rebuilding.
+
 ### Android stores (standalone)
 
 Configure the two signing blocks in `android/key.properties`, then run:

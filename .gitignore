@@ -67,5 +67,7 @@ android/release-keys/
 /macos/Frameworks/Erebruspq.xcframework/
 /ios/Frameworks/Libbox.xcframework/
 /ios/Frameworks/Erebruspq.xcframework/
+/ios/Frameworks/*.stamp
+/macos/Frameworks/*.stamp
 /windows/native/libbox/
 /linux/native/libbox/

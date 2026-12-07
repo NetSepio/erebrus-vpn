@@ -39,7 +39,9 @@ builds with sealing on before a workspace sets `required`.
   Android. There is no fallback to plain preferences. A PSK already in the
   macOS login keychain is copied into the data-protection keychain and the
   login copy is deleted. Each connect reuses the stored PSK, or replaces a
-  peer whose PSK this device no longer holds.
+  peer whose PSK this device no longer holds. A peer whose config the gateway
+  refuses as unsealed (`SEALED_REQUIRED`) or no longer has (404) is sealed
+  again rather than failing the connect.
 - **Per-platform switch.** `--dart-define=EREBRUS_PQ_PSK_PLATFORMS=android,ios,macos`
   turns sealing on for the listed platforms. The default is empty, so every
   platform stays classical. Windows and Linux link no Go library and stay
@@ -55,7 +57,11 @@ builds with sealing on before a workspace sets `required`.
   - A classical tunnel is stopped when the policy turns `required`, including
     one the app shows as failed while the system still has it up. A tunnel
     whose kind the app cannot read is read again 10 seconds later and stopped
-    if it is still unreadable.
+    if it is still unreadable. A policy that arrives while the app is checking
+    the tunnel (on launch or resume) is applied when that check ends, and a
+    classical tunnel that was up is stopped behind the kill switch instead of
+    being dropped onto an open network. A switch back to `preferred` cancels a
+    pending re-read, so lost traffic engages the kill switch as usual.
   - A sealed tunnel that stops passing traffic is a network problem, not a
     policy breach: it stays up, behind the kill switch when that is on.
     Stopping it would also turn On Demand off.
@@ -90,10 +96,18 @@ builds with sealing on before a workspace sets `required`.
     keychain then, or drops it under `required`. A write that does not land
     leaves the inline profile in place. A move that fails is retried on the
     next successful write and before the next connect.
+  - On Demand is turned on only for a profile the extension would start. At
+    launch and after each policy write, it is turned off when the saved
+    profile is empty (after sign-out) or is classical under `required`.
+    Otherwise iOS relaunched a failing extension on every network change.
   - Release signing: the Runner and extension entitlements gain the keychain
     access group.
 - **Builds.** Android's `libbox.aar` now binds `erebruspq` into the same Go
-  runtime as sing-box, and the build scripts rebuild an aar that predates it.
+  runtime as sing-box. Each native build writes `<output>.stamp`, a hash of
+  its build scripts, pins and, for the bridge, `native/erebruspq`. The local
+  release scripts rebuild a library whose stamp is missing or different, so
+  they no longer ship one built from older sources. The first release build
+  after this change rebuilds every native library.
   iOS and macOS link `Erebruspq.xcframework` into the Runner. Builds that
   include the bridge need Go 1.25 or 1.26. CI gains a bridge job that runs
   `gofmt`, `go vet` and `go test -race`. The Apple build job builds and

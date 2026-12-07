@@ -59,3 +59,43 @@ add_erebruspq_module() {
   # clear message rather than inside gomobile.
   go list -mod=mod -tags "${LIBBOX_TAGS}" -deps ./experimental/libbox "${EREBRUSPQ_PKG}" >/dev/null
 }
+
+# Native library stamps. Each build writes `<output>.stamp`, a hash of what the
+# output was built from: the pins above, its build scripts and, where it binds
+# the bridge, native/erebruspq (the inputs of CI's libbox cache key). The
+# release scripts rebuild an output whose stamp is missing or different, so a
+# library built from older sources is never shipped.
+native_sha256() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi
+}
+
+native_inputs_hash() {
+  local f
+  {
+    echo "sing-box=${SING_BOX_COMMIT} tags=${LIBBOX_TAGS} gomobile=${GOMOBILE_VERSION}"
+    for f in "$@"; do
+      if [[ -d "${f}" ]]; then find "${f}" -type f; else echo "${f}"; fi
+    done | LC_ALL=C sort | while IFS= read -r f; do
+      echo "${f#"${ROOT_DIR}/"} $(native_sha256 < "${f}" | awk '{print $1}')"
+    done
+  } | native_sha256 | awk '{print $1}'
+}
+
+# native_stamp <android|ios-libbox|macos-libbox|erebruspq>
+native_stamp() {
+  local common="${ROOT_DIR}/scripts/libbox-common.sh"
+  case "$1" in
+    android) native_inputs_hash "${common}" "${ROOT_DIR}/scripts/build-libbox.sh" "${EREBRUSPQ_DIR}" ;;
+    ios-libbox) native_inputs_hash "${common}" "${ROOT_DIR}/scripts/build-libbox-ios.sh" ;;
+    macos-libbox) native_inputs_hash "${common}" "${ROOT_DIR}/scripts/build-libbox-macos.sh" ;;
+    erebruspq) native_inputs_hash "${common}" "${ROOT_DIR}/scripts/build-erebruspq-apple.sh" "${EREBRUSPQ_DIR}" ;;
+    *) echo "native_stamp: unknown output $1" >&2; return 2 ;;
+  esac
+}
+
+# native_fresh <output> <kind>: the output exists and was built from the
+# current sources.
+native_fresh() {
+  [[ -e "$1" && -f "$1.stamp" ]] || return 1
+  [[ "$(cat "$1.stamp")" == "$(native_stamp "$2")" ]]
+}

@@ -1,3 +1,4 @@
 *.aar
 *.jar
 !README.md
+*.stamp

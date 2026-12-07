@@ -37,6 +37,8 @@ case "$(go env GOVERSION)" in
     ;;
 esac
 
+STAMP="$(native_stamp erebruspq)"
+
 # Bind from a copy so the repo's go.mod stays free of gomobile.
 cp -R "${EREBRUSPQ_DIR}" "${WORK}/erebruspq"
 cd "${WORK}/erebruspq"
@@ -47,12 +49,13 @@ build_ios() {
   local out="${ROOT_DIR}/ios/Frameworks/Erebruspq.xcframework"
   echo "▸ erebruspq → ${out}"
   mkdir -p "$(dirname "${out}")"
-  rm -rf "${out}"
+  rm -rf "${out}" "${out}.stamp"
   gomobile bind -v \
     -target=ios,iossimulator \
     -iosversion="${EREBRUS_IOS_DEPLOYMENT_TARGET}" \
     -trimpath -ldflags="-s -w" \
     -o "${out}" .
+  echo "${STAMP}" > "${out}.stamp"
   echo "✓ wrote ${out}"
 }
 
@@ -60,7 +63,7 @@ build_macos() {
   local out="${ROOT_DIR}/macos/Frameworks/Erebruspq.xcframework"
   echo "▸ erebruspq → ${out}"
   mkdir -p "$(dirname "${out}")"
-  rm -rf "${out}"
+  rm -rf "${out}" "${out}.stamp"
   MACOSX_DEPLOYMENT_TARGET="${EREBRUS_MACOS_DEPLOYMENT_TARGET}" \
   CGO_CFLAGS="-mmacosx-version-min=${EREBRUS_MACOS_DEPLOYMENT_TARGET}" \
   CGO_LDFLAGS="-mmacosx-version-min=${EREBRUS_MACOS_DEPLOYMENT_TARGET}" \
@@ -69,6 +72,7 @@ build_macos() {
     -macosversion="${EREBRUS_MACOS_DEPLOYMENT_TARGET}" \
     -trimpath -ldflags="-s -w" \
     -o "${out}" .
+  echo "${STAMP}" > "${out}.stamp"
   echo "✓ wrote ${out}"
 }
 

@@ -29,6 +29,9 @@ fi
 echo "▸ sing-box ${SING_BOX_VERSION} (${SING_BOX_COMMIT}) → ${OUT_DIR}/libbox.aar"
 echo "▸ gomobile ${GOMOBILE_VERSION}"
 
+STAMP="$(native_stamp android)"
+rm -f "$OUT_DIR/libbox.aar.stamp"
+
 ensure_gomobile
 prepare_singbox_source "${WORK}"
 add_erebruspq_module
@@ -64,5 +67,6 @@ if ! unzip -l "$WORK/classes.jar" | grep -q 'io/nekohasekai/libbox/erebruspq/Ere
   echo "✗ libbox.aar is missing the erebruspq bridge"; rm -f "$OUT_DIR/libbox.aar"; exit 1
 fi
 
+echo "${STAMP}" > "$OUT_DIR/libbox.aar.stamp"
 echo "✓ wrote $OUT_DIR/libbox.aar (from sing-box $SING_BOX_COMMIT, with erebruspq)"
 rm -rf "$WORK"

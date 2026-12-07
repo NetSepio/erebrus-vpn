@@ -674,6 +674,61 @@ void main() {
       },
     );
 
+    for (final (what, error) in [
+      (
+        'a config the gateway refuses as unsealed',
+        GatewayException(
+          'workspace policy requires a sealed PSK',
+          statusCode: 403,
+          code: PqReason.sealedRequired,
+        ),
+      ),
+      ('a peer deleted since it was listed', GatewayException('not found', statusCode: 404)),
+    ]) {
+      test('$what is sealed again, not blocked', () async {
+        await store.write(
+          nodeId: 'node-1',
+          wgPublicKey: 'client-key',
+          psk: 'old-psk',
+        );
+        gw.existing = VpnClientRow(
+          id: 'c1',
+          nodeId: 'node-1',
+          wgPublicKey: 'client-key',
+          status: 'active',
+        );
+        gw.fetchError = error;
+        final b = await provisioner(policy: _required).provision(
+          node: pqNode,
+          wgPublicKey: 'client-key',
+          name: 'Laptop',
+        );
+        expect(b.installsSealedPsk, isTrue);
+        expect(b.localPsk, _psk);
+        expect(gw.calls, ['find', 'fetch:c1', 'createSealed']);
+      });
+    }
+
+    test('any other config error still fails the connect', () async {
+      await store.write(nodeId: 'node-1', wgPublicKey: 'client-key', psk: _psk);
+      gw.existing = VpnClientRow(
+        id: 'c1',
+        nodeId: 'node-1',
+        wgPublicKey: 'client-key',
+        status: 'active',
+      );
+      gw.fetchError = GatewayException('gateway down', statusCode: 503);
+      await expectLater(
+        provisioner().provision(
+          node: pqNode,
+          wgPublicKey: 'client-key',
+          name: 'Laptop',
+        ),
+        throwsA(isA<GatewayException>()),
+      );
+      expect(gw.calls, ['find', 'fetch:c1']);
+    });
+
     test('a classical peer is replaced by a sealed one', () async {
       gw.existing = VpnClientRow(
         id: 'c1',
@@ -1331,9 +1386,13 @@ class _FakeGateway implements PqGateway {
     return existing;
   }
 
+  /// Thrown by fetchClientConfig when set.
+  GatewayException? fetchError;
+
   @override
   Future<CredentialBundle> fetchClientConfig(String clientId) async {
     calls.add('fetch:$clientId');
+    if (fetchError != null) throw fetchError!;
     return _bundle(sealed: existingSealed);
   }
 

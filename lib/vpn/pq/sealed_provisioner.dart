@@ -132,8 +132,10 @@ class SealedPskProvisioner {
         wgPublicKey: wgPublicKey,
       );
       if (stored != null) {
-        final bundle = await gateway.fetchClientConfig(existing.id);
-        if (bundle.isSealed) return bundle.withLocalPsk(stored);
+        final bundle = await _reusableConfig(existing.id);
+        if (bundle != null && bundle.isSealed) {
+          return bundle.withLocalPsk(stored);
+        }
       }
     }
 
@@ -181,6 +183,20 @@ class SealedPskProvisioner {
       debugPrint('[PQ] PSK kept for this session only; next connect reseals');
     }
     return bundle.withLocalPsk(sealed.psk);
+  }
+
+  /// The config of a peer this device may reuse, or null when it must be
+  /// sealed again: the row is gone (404), or the gateway refuses its config
+  /// because the peer is not sealed (SEALED_REQUIRED under `required`).
+  Future<CredentialBundle?> _reusableConfig(String clientId) async {
+    try {
+      return await gateway.fetchClientConfig(clientId);
+    } on GatewayException catch (e) {
+      if (e.statusCode == 404 || e.code == PqReason.sealedRequired) {
+        return null;
+      }
+      rethrow;
+    }
   }
 
   Future<CredentialBundle> _classical(
