@@ -5,7 +5,6 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
-import 'vpn_models.dart';
 
 /// Fetches the device's public egress IP through the tunnel when requested.
 ///
@@ -15,7 +14,8 @@ import 'vpn_models.dart';
 /// failure mode of a half-up WireGuard endpoint.
 class EgressIpProbe {
   /// Always include this IP literal as a DNS-dead fallback.
-  static const _ipLiteralEndpoint = 'https://1.1.1.1/cdn-cgi/trace';
+  static const ipLiteral = '1.1.1.1';
+  static const _ipLiteralEndpoint = 'https://$ipLiteral/cdn-cgi/trace';
 
   static const _hostEndpoints = [
     'https://api.ipify.org',
@@ -29,34 +29,31 @@ class EgressIpProbe {
     'https://ipecho.net/plain',
   ];
 
+  static final hosts = _hostEndpoints.map((url) => Uri.parse(url).host).toList(growable: false);
+
   static final _rng = Random.secure();
-  static Future<String?>? _inFlight;
+
+
+  static final _inFlight = <Object, Future<String?>>{};
 
   static const _genericUserAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
   static Future<String?> fetch({
     Duration timeout = const Duration(seconds: 8),
-    bool useTunnelProxy = false,
+    String? proxy,
+    required Object installation,
   }) {
-    // Connection readiness, the initial IP lookup, and the periodic health
-    // monitor can all request a probe at once. Share one bounded operation so a
-    // degraded tunnel cannot accumulate HttpClients and TLS handshakes.
-    final existing = _inFlight;
-    if (existing != null) return existing;
+    return _inFlight.putIfAbsent(installation, () =>
+        _fetchOnce(timeout: timeout, proxy: proxy).whenComplete(() {
+          _inFlight.remove(installation);
+        }));
 
-    late final Future<String?> operation;
-    operation = _fetchOnce(timeout: timeout, useTunnelProxy: useTunnelProxy)
-        .whenComplete(() {
-          if (identical(_inFlight, operation)) _inFlight = null;
-        });
-    _inFlight = operation;
-    return operation;
   }
 
   static Future<String?> _fetchOnce({
     required Duration timeout,
-    required bool useTunnelProxy,
+    required String? proxy,
   }) {
     // One IP literal plus one randomized hostname keeps DNS coverage without
     // opening four simultaneous proxy/TLS connections per health check.
@@ -69,7 +66,7 @@ class EgressIpProbe {
       unawaited(() async {
         String? ip;
         try {
-          ip = await _get(url, timeout, useTunnelProxy: useTunnelProxy);
+          ip = await _get(url, timeout, proxy: proxy);
         } catch (e) {
           debugPrint('[VPN] egress probe $url failed: $e');
         }
@@ -87,12 +84,10 @@ class EgressIpProbe {
   static Future<String?> _get(
     String url,
     Duration timeout, {
-    required bool useTunnelProxy,
+    required String? proxy,
   }) async {
     final client = HttpClient()..connectionTimeout = timeout;
-    if (useTunnelProxy) {
-      final proxy =
-          '${SingboxConfigBuilder.localProxyHost}:${SingboxConfigBuilder.localProxyPort}';
+    if (proxy != null) {
       client.findProxy = (_) => 'PROXY $proxy';
     }
     try {
@@ -128,6 +123,7 @@ class EgressIpProbe {
 
   /// Rejects TUN-internal and other non-public addresses.
   static bool _isPlausibleEgress(String ip) {
+    if (InternetAddress.tryParse(ip) == null) return false;
     if (ip.startsWith('172.19.')) return false;
     if (ip.startsWith('10.')) return false;
     if (ip.startsWith('192.168.')) return false;

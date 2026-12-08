@@ -88,6 +88,21 @@ class SingboxEngine {
         current == VpnStage.connected;
   }
 
+  /// Identity reported by the active VPN service: a sealed probe tag, the
+  /// normal mixed inbound tag, or the blocking route.
+  Future<String?> activeTunnelKind() async {
+    if (_useDesktopRunner) return _desktop.activeInboundTag;
+    try {
+      return await _method.invokeMethod<String>('activeTunnelKind').timeout(const Duration(seconds: 2));
+    } on TimeoutException {
+      return null;
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   Future<bool> verifyConnection() async {
     final generation = _generation;
     if (_useDesktopRunner) {
@@ -105,6 +120,12 @@ class SingboxEngine {
           _desktop.hasRunningProcess &&
           !_desktop.isBlocking &&
           _stageFrom(_desktop.stage) == VpnStage.connected;
+    }
+    if (!_requestAccepted && _requestedBlock == null) {
+      final kind = await activeTunnelKind();
+      if (generation != _generation || kind == null || kind == 'block') return false;
+      _requestedBlock = false;
+      _requestAccepted = true;
     }
     if (_requestedBlock != false || !_requestAccepted) return false;
     final current = await stage();
@@ -247,6 +268,22 @@ class SingboxEngine {
     } on PlatformException catch (e) {
       debugPrint('[SingboxEngine] clearAppProxy failed: $e');
       return false;
+    }
+  }
+
+  /// Empties the tunnel configuration saved in the system VPN settings on iOS
+  /// and macOS, where it holds the WireGuard private key and any sealed PSK.
+  /// Other platforms keep no such copy. A failed clear throws: sign-out must
+  /// not relax a required policy while that profile is still installed.
+  Future<void> clearTunnelConfiguration() async {
+    if (!PlatformCapabilities.isIOS && !PlatformCapabilities.isMacOS) return;
+    try {
+      final cleared = await _method.invokeMethod<bool>('clearConfiguration');
+      if (cleared != true) {
+        throw StateError('saved tunnel was not cleared');
+      }
+    } on MissingPluginException {
+      throw StateError('saved tunnel could not be cleared');
     }
   }
 

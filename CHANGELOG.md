@@ -1,5 +1,145 @@
 # Changelog
 
+## Unreleased — post-quantum PSK delivery (`feat/pq-ready`)
+
+### TL;DR
+
+- The app can give each WireGuard tunnel a preshared key that only the node
+  can open, sealed with a hybrid post-quantum key exchange (ML-KEM-768 +
+  X25519). A recording of today's traffic cannot be decrypted later by
+  breaking WireGuard's classical key exchange alone. It is off on every
+  platform until a build turns it on.
+- A workspace can require it. Under a `required` policy the app connects only
+  with a sealed key, and refuses rather than falling back to a classical
+  tunnel.
+- On iOS and macOS the tunnel profile, WireGuard private key included, moved
+  out of the system VPN preference into a device-only keychain item.
+
+### Release order
+
+Ship this after the gateway's `feat/pq-ready` is live. The app reads
+`quantum_policy` from the account profile and `pq_capable` from the node
+lists. Against an older gateway it still connects, classically, and
+Diagnostics shows `POLICY_STALE` because the profile carries no policy.
+
+Under `required`, a device that cannot seal cannot connect at all. That means
+Windows and Linux always, and any platform missing from
+`EREBRUS_PQ_PSK_PLATFORMS`, which is every platform in a default build. Ship
+builds with sealing on before a workspace sets `required`.
+
+### Added
+
+- **Sealed preshared keys.** For a node whose signed post-quantum recipient
+  verifies against its node id, the app generates a fresh 32-byte PSK, seals
+  it to that recipient (`filippo.io/age` v1.3.2) and sends only
+  `wg_psk_sealed`. The PSK goes into the tunnel only when the node confirms
+  `psk_mode: sealed`. It is kept in a "this device only" keychain item on
+  iOS and macOS (the data protection keychain, so Time Machine and Migration
+  Assistant do not copy it) and in the backup-excluded secure store on
+  Android. There is no fallback to plain preferences. A PSK already in the
+  macOS login keychain is copied into the data-protection keychain and the
+  login copy is deleted. Each connect reuses the stored PSK, or replaces a
+  peer whose PSK this device no longer holds. A peer whose config the gateway
+  refuses as unsealed (`SEALED_REQUIRED`) or no longer has (404) is sealed
+  again rather than failing the connect.
+- **Per-platform switch.** `--dart-define=EREBRUS_PQ_PSK_PLATFORMS=android,ios,macos`
+  turns sealing on for the listed platforms. The default is empty, so every
+  platform stays classical. Windows and Linux link no Go library and stay
+  classical whatever the list says.
+- **Workspace policy.** The app caches the `quantum_policy` in your profile,
+  which the gateway sets to the strictest across your workspaces, and applies
+  it from launch. Under `required`:
+  - Only nodes that can take a sealed key are listed. If none can, the list
+    says so instead of "No servers available".
+  - A connect that cannot be sealed is refused with `PQ_UNAVAILABLE` or
+    `SEALED_REQUIRED`. An imported or cached classical config is never used
+    in its place. Offline, the refusal shows as the network error.
+  - A classical tunnel is stopped when the policy turns `required`, including
+    one the app shows as failed while the system still has it up. A tunnel
+    whose kind the app cannot read is read again 10 seconds later and stopped
+    if it is still unreadable. A policy that arrives while the app is checking
+    the tunnel (on launch or resume) is applied when that check ends, and a
+    classical tunnel that was up is stopped behind the kill switch instead of
+    being dropped onto an open network. A switch back to `preferred` cancels a
+    pending re-read, so lost traffic engages the kill switch as usual.
+  - A sealed tunnel that stops passing traffic is a network problem, not a
+    policy breach: it stays up, behind the kill switch when that is on.
+    Stopping it would also turn On Demand off.
+
+  An unknown mode is read as `required`. A profile without a policy keeps the
+  cached one and marks it stale, so a stale policy never becomes weaker. If
+  the app cannot write the policy for the extension at launch, it still
+  starts, with the cached policy in force and marked stale. Sign-out and
+  switching accounts forget the cached policy.
+- **Quantum row in network diagnostics**, showing `pq_psk`, `classical` or
+  `blocked`, with the reason and `POLICY_STALE` when it applies. A resumed
+  tunnel shows `pq_psk` only after an egress probe proves it is the sealed
+  one. Under `required` a tunnel that is up but unproven shows `blocked`.
+
+### Changed
+
+- **iOS and macOS tunnel profile.** The sing-box profile is saved in a
+  device-only keychain item in the new `com.erebrus.vpn.tunnel-config`
+  access group, shared by the app and its extension. The VPN preference keeps
+  only a reference to it.
+  - The app writes the workspace policy to the app group, and the extension
+    refuses a non-sealed profile under `required`, so On Demand cannot start
+    one either.
+  - Sign-out removes the profile and its keychain item. If that removal
+    fails, the saved policy stays in force so the leftover profile cannot
+    start as classical.
+  - A profile saved inline by an older version still starts after a
+    background update, so On Demand keeps working. Until the new app has been
+    opened, the extension cannot see the workspace policy, so this holds even
+    in a workspace that requires a sealed key. Once a policy write succeeds,
+    the policy check applies to that profile. The app moves it into the
+    keychain then, or drops it under `required`. A write that does not land
+    leaves the inline profile in place. A move that fails is retried on the
+    next successful write and before the next connect.
+  - On Demand is turned on only for a profile the extension would start. At
+    launch and after each policy write, it is turned off when the saved
+    profile is empty (after sign-out) or is classical under `required`.
+    Otherwise iOS relaunched a failing extension on every network change.
+  - Release signing: the Runner and extension entitlements gain the keychain
+    access group.
+- **Builds.** Android's `libbox.aar` now binds `erebruspq` into the same Go
+  runtime as sing-box. Each native build writes `<output>.stamp`, a hash of
+  its build scripts, pins, the Go version, the NDK version or deployment
+  targets it was built for and, for the bridge, the Go sources of
+  `native/erebruspq`. Other files there, such as `.DS_Store` or tests, do not
+  change it. The local release scripts rebuild a library whose stamp is
+  missing or different, so they no longer ship one built from older sources
+  or other settings. The first release build after this change rebuilds every
+  native library.
+  iOS and macOS link `Erebruspq.xcframework` into the Runner. Builds that
+  include the bridge need Go 1.25 or 1.26. CI gains a bridge job that runs
+  `gofmt`, `go vet` and `go test -race`. The Apple build job builds and
+  caches the framework. A new Android job builds a debug APK with the bridge
+  bound into `libbox.aar`.
+
+### Fixed
+
+- **A required tunnel could be stopped without its second read.** Two checks
+  that overlapped, such as a policy update during a sync, each counted an
+  unreadable tunnel as a miss. A sealed tunnel could then be stopped behind
+  the kill switch at once. Checks now share one run, and a second miss counts
+  only after the 10-second recheck delay.
+- **A node that refused a sealed key gets one more try.** The gateway answers
+  502 `PQ_UNAVAILABLE` when the node refused the sealed PSK, for example after
+  it rotated its recipient. The app now fetches the node again and seals once
+  more when its recipient or WireGuard key changed. Before, that connect went
+  classical, or under `required` was blocked until the next node refresh.
+- **iOS and macOS: a policy update during a connect could leave a stale
+  profile.** A start now runs in the same queue as the profile moves that
+  follow a policy write. A move can no longer save the copy it loaded over the
+  profile the start just wrote.
+
+### Not covered
+
+Key delivery is post-quantum. Authentication is still classical: the
+WireGuard keys, the node identity and TLS. The gateway is still trusted to
+name the right node, and the exit node sees your traffic as it does today.
+
 ## 1.0.12+13 — 2026-12-01
 
 ### TL;DR

@@ -38,17 +38,8 @@ class CredentialCache {
     required CredentialBundle bundle,
   }) async {
     try {
-      final json = jsonEncode({
-        'wireguard': {
-          'server_public_key': bundle.serverPublicKey,
-          'endpoint': bundle.endpoint,
-          'address': bundle.address,
-          'dns': bundle.dns,
-        },
-        'vless_uri': bundle.vlessUri,
-        'hysteria2_uri': bundle.hysteria2Uri,
-        'singbox_profile': bundle.singboxProfile,
-      });
+      // toJson never carries the sealed PSK; that lives in PskStore only.
+      final json = jsonEncode(bundle.toJson());
       final cacheKey = _key(nodeId, wgPublicKey);
       await ErebrusSecureStorage.write(cacheKey, json);
       await _rememberKey(cacheKey);

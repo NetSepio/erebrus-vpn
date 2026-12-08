@@ -1,0 +1,31 @@
+{
+  "generator": "age v1.3.2 CLI (age-keygen -pq; age -r)",
+  "note": "Test keys only. Never use these identities for real data.",
+  "vectors": [
+    {
+      "ciphertext": "small_to_a.age",
+      "identities": [
+        "a"
+      ],
+      "plaintext_sha256": "4c3305e84d24816f9b822eb39db3b73e219c5c356f4b2869da5d3933073568f0",
+      "plaintext_len": 25
+    },
+    {
+      "ciphertext": "pattern_to_ab.age",
+      "identities": [
+        "a",
+        "b"
+      ],
+      "plaintext_sha256": "02675bf9284bd74223e98ceea96ebee4c9a469272ead358f462d89753f8c909b",
+      "plaintext_len": 150000
+    },
+    {
+      "ciphertext": "empty_to_a.age",
+      "identities": [
+        "a"
+      ],
+      "plaintext_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "plaintext_len": 0
+    }
+  ]
+}

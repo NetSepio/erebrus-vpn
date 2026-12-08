@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 #
-# Build the sing-box mobile core (libbox) into android/app/libs/libbox.aar.
+# Build the sing-box mobile core (libbox) into android/app/libs/libbox.aar,
+# with the Erebrus Quantum bridge (native/erebruspq) bound into the same aar.
 #
-# Prereqs: Go 1.23–1.26 (1.27 cannot link sing-box v1.11.15), Android NDK
+# Prereqs: Go 1.25–1.26 (1.27 cannot link sing-box v1.11.15; the bridge needs
+# 1.25), Android NDK
 # (matching app build.gradle ndkVersion), gomobile. Run from the repo root:
 #   ./scripts/build-libbox.sh
 #
@@ -13,7 +15,6 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "${SCRIPT_DIR}/libbox-common.sh"
 
 JAVA_PKG="io.nekohasekai.libbox"                    # must match Kotlin imports
-NDK_VERSION="${NDK_VERSION:-28.2.13676358}"         # match Flutter's default ndkVersion
 OUT_DIR="${ROOT_DIR}/android/app/libs"
 WORK="$(mktemp -d)"
 
@@ -27,8 +28,12 @@ fi
 echo "▸ sing-box ${SING_BOX_VERSION} (${SING_BOX_COMMIT}) → ${OUT_DIR}/libbox.aar"
 echo "▸ gomobile ${GOMOBILE_VERSION}"
 
+STAMP="$(native_stamp android)"
+rm -f "$OUT_DIR/libbox.aar.stamp"
+
 ensure_gomobile
 prepare_singbox_source "${WORK}"
+add_erebruspq_module
 
 mkdir -p "$OUT_DIR"
 gomobile bind -v \
@@ -38,7 +43,7 @@ gomobile bind -v \
   -tags="${LIBBOX_TAGS}" \
   -trimpath -ldflags="-s -w" \
   -o "$OUT_DIR/libbox.aar" \
-  ./experimental/libbox
+  ./experimental/libbox "${EREBRUSPQ_PKG}"
 
 # A //go:linkname the toolchain cannot resolve (sing-box v1.11 with Go 1.27) is
 # left as an undefined dynamic symbol, and only fails when Android loads it.
@@ -52,5 +57,15 @@ if [[ -n "$unresolved" ]]; then
   exit 1
 fi
 
-echo "✓ wrote $OUT_DIR/libbox.aar (from sing-box $SING_BOX_COMMIT)"
+# The bridge must be in the aar: MainActivity calls it for SealPSK.
+if ! unzip -l "$OUT_DIR/libbox.aar" | grep -q 'classes.jar'; then
+  echo "✗ libbox.aar has no classes.jar"; rm -f "$OUT_DIR/libbox.aar"; exit 1
+fi
+unzip -p "$OUT_DIR/libbox.aar" classes.jar > "$WORK/classes.jar"
+if ! unzip -l "$WORK/classes.jar" | grep -q 'io/nekohasekai/libbox/erebruspq/Erebruspq.class'; then
+  echo "✗ libbox.aar is missing the erebruspq bridge"; rm -f "$OUT_DIR/libbox.aar"; exit 1
+fi
+
+echo "${STAMP}" > "$OUT_DIR/libbox.aar.stamp"
+echo "✓ wrote $OUT_DIR/libbox.aar (from sing-box $SING_BOX_COMMIT, with erebruspq)"
 rm -rf "$WORK"

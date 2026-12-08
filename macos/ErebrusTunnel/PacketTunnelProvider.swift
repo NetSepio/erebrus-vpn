@@ -10,6 +10,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var boxService: LibboxBoxService?
     private var commandServer: LibboxCommandServer?
     private lazy var platformInterface = ExtensionPlatformInterface(self)
+    private let kindLock = NSLock()
+    private var activeKind: String?
+
+    private func setKind(_ value: String?) {
+        kindLock.lock()
+        activeKind = value
+        kindLock.unlock()
+    }
+
+    override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
+        kindLock.lock()
+        let kind = activeKind
+        kindLock.unlock()
+        completionHandler?(messageData == TunnelConfiguration.queryKind ? kind.map { Data($0.utf8) } : nil)
+    }
+
     private let statsMonitor = TunnelStatsMonitor()
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
@@ -28,13 +44,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func startTunnelAsync(options: [String: NSObject]?) async throws {
         let proto = protocolConfiguration as? NETunnelProviderProtocol
         let providerConfig = proto?.providerConfiguration ?? [:]
-        let config = (providerConfig[TunnelConstants.configKey] as? String)
-            ?? (options?[TunnelConstants.configKey] as? String)
-        guard let config, !config.isEmpty else {
-            throw NSError(domain: "ErebrusTunnel", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Missing sing-box config",
-            ])
-        }
+        let (config, kind) = try TunnelConfiguration.startable(
+            providerConfig,
+            sealedRequired: TunnelConfiguration.sealedRequirement,
+            load: { try TunnelConfiguration.load(id: $0) }
+        )
 
         let profileName =
             (providerConfig[TunnelConstants.profileNameKey] as? String) ?? "Erebrus"
@@ -83,6 +97,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         try server.start()
         commandServer = server
         statsMonitor.start()
+        setKind(kind)
 
         log.info("libbox service started")
     }
@@ -94,6 +109,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func stopService() {
+        setKind(nil)
         statsMonitor.stop()
         platformInterface.reset()
 

@@ -24,8 +24,10 @@ EOF
   exit 1
 fi
 
-if [[ ! -f android/app/libs/libbox.aar ]]; then
-  echo "Building libbox.aar…"
+# shellcheck source=libbox-common.sh
+source scripts/libbox-common.sh
+if ! native_fresh android/app/libs/libbox.aar android; then
+  echo "Building libbox.aar (missing, or built from other sources)…"
   ./scripts/build-libbox.sh
 fi
 

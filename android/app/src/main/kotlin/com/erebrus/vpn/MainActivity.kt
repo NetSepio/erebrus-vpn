@@ -16,6 +16,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import io.nekohasekai.libbox.erebruspq.Erebruspq
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
 import java.security.SecureRandom
 
@@ -133,8 +134,12 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(stage)
                 }
+                "activeTunnelKind" -> result.success(
+                    if (ErebrusVpnService.tunnelActive) ErebrusVpnService.activeKind else null
+                )
                 "lastError" -> result.success(SingboxBridge.lastError)
                 "genWgKeys" -> result.success(generateWireGuardKeyPair())
+                "sealPsk" -> sealPsk(call.arguments as? Map<*, *>, result)
                 "setAppProxy" -> {
                     val host = call.argument<String>("host") ?: "127.0.0.1"
                     val port = call.argument<Int>("port") ?: 10808
@@ -250,6 +255,29 @@ class MainActivity : FlutterActivity() {
         ProxyController.getInstance().clearProxyOverride(Runnable::run) {
             result.success(true)
         }
+    }
+
+    /**
+     * Seals a fresh WireGuard PSK to the node's signed age hybrid recipient
+     * (erebruspq.SealPSK). The PSK is returned to Dart once and never logged;
+     * the Go error text is fixed and carries no key material.
+     */
+    private fun sealPsk(args: Map<*, *>?, result: MethodChannel.Result) {
+        fun arg(name: String) = args?.get(name) as? String ?: ""
+        val nodeId = arg("nodeId")
+        val nodeWgPublicKey = arg("nodeWgPublicKey")
+        val clientWgPublicKey = arg("clientWgPublicKey")
+        val recipient = arg("pskRecipient")
+        val signature = arg("pskRecipientSig")
+        Thread {
+            try {
+                val res = Erebruspq.sealPSK(nodeId, nodeWgPublicKey, clientWgPublicKey, recipient, signature)
+                val out = mapOf("psk" to res.getPSK(), "sealed" to res.getSealed())
+                runOnUiThread { result.success(out) }
+            } catch (e: Exception) {
+                runOnUiThread { result.error("SEAL_FAILED", e.message ?: "sealing failed", null) }
+            }
+        }.start()
     }
 
     /** Generates a WireGuard (x25519) keypair; the private key never leaves device. */

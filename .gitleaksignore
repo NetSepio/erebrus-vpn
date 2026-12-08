@@ -2,3 +2,6 @@
 # before the inline gitleaks:allow comments. Exact findings only (commit:file:rule:line).
 0e8f72ca235237e71cfdf70619896e429fa91d6c:test/auth_repository_test.dart:generic-api-key:315
 0e8f72ca235237e71cfdf70619896e429fa91d6c:test/auth_repository_test.dart:generic-api-key:322
+
+# A WireGuard public key used as test data for the node capability parser.
+8779900f55d55aa05fcfaaa756739646d1f14748:test/pq_vpn_test.dart:generic-api-key:22

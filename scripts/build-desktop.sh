@@ -110,6 +110,9 @@ build_one() {
     echo "▸ build macOS libbox + configure Network Extension"
     "${SCRIPT_DIR}/build-libbox-macos.sh"
     ruby "${SCRIPT_DIR}/setup-macos-tunnel.rb"
+    echo "▸ build the Erebrus Quantum bridge for Runner"
+    "${SCRIPT_DIR}/build-erebruspq-apple.sh" macos
+    ruby "${SCRIPT_DIR}/setup-runner-erebruspq.rb" macos
   fi
   case "${p}" in
     linux|windows) "${SCRIPT_DIR}/fetch-singbox-cli.sh" "${p}" ;;

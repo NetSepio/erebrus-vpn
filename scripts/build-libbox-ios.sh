@@ -18,6 +18,9 @@ WORK="$(mktemp -d)"
 echo "▸ sing-box ${SING_BOX_VERSION} (${SING_BOX_COMMIT}) → ${OUT_DIR}/Libbox.xcframework"
 echo "▸ gomobile ${GOMOBILE_VERSION} · target ios"
 
+STAMP="$(native_stamp ios-libbox)"
+rm -f "${OUT_DIR}/Libbox.xcframework.stamp"
+
 ensure_gomobile
 prepare_singbox_source "${WORK}"
 
@@ -29,5 +32,6 @@ gomobile bind -v \
   -o "${OUT_DIR}/Libbox.xcframework" \
   ./experimental/libbox
 
+echo "${STAMP}" > "${OUT_DIR}/Libbox.xcframework.stamp"
 echo "✓ wrote ${OUT_DIR}/Libbox.xcframework (from sing-box ${SING_BOX_COMMIT})"
 rm -rf "${WORK}"

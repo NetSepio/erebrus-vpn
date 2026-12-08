@@ -1,3 +1,6 @@
+#if canImport(Erebruspq)
+import Erebruspq
+#endif
 import CryptoKit
 import FlutterMacOS
 
@@ -56,10 +59,25 @@ final class SingboxBridge {
                     await TunnelManager.shared.stop()
                     self.complete(result, with: nil)
                 }
+            case "activeTunnelKind":
+                Task { self.complete(result, with: await TunnelManager.shared.activeTunnelKind()) }
+            case "setQuantumRequired":
+                guard let required = (call.arguments as? [String: Any])?["required"] as? Bool,
+                      let defaults = UserDefaults(suiteName: TunnelConstants.appGroup) else {
+                    result(FlutterError(code: "POLICY", message: "Cannot save tunnel policy", details: nil))
+                    return
+                }
+                defaults.set(required, forKey: TunnelConfiguration.policyKey)
+                let stored = defaults.object(forKey: TunnelConfiguration.policyKey) as? Bool
+                let saved = defaults.synchronize() && stored == required
+                TunnelManager.shared.policyWritten(saved: saved)
+                result(saved)
             case "stage":
                 result(self.stage)
             case "genWgKeys":
                 result(self.generateWireGuardKeyPair())
+            case "sealPsk":
+                self.sealPsk(call.arguments as? [String: Any], result: result)
             case "setAppProxy", "clearAppProxy":
                 // WKWebView and all other app traffic already traverse the
                 // full-device packet tunnel.
@@ -70,6 +88,15 @@ final class SingboxBridge {
                 Task {
                     let updated = await TunnelManager.shared.setOnDemandEnabled(enabled)
                     self.complete(result, with: updated)
+                }
+            case "clearConfiguration":
+                Task {
+                    do {
+                        try await TunnelManager.shared.clearConfiguration()
+                        self.complete(result, with: true)
+                    } catch {
+                        self.complete(result, with: FlutterError(code: "CLEAR", message: "Cannot clear saved tunnel", details: nil))
+                    }
                 }
             case "lastError":
                 Task {
@@ -118,6 +145,35 @@ final class SingboxBridge {
         } else {
             DispatchQueue.main.async(execute: action)
         }
+    }
+
+    /// Seals a fresh WireGuard PSK to the node's signed age hybrid recipient
+    /// (erebruspq.SealPSK). The PSK is returned to Dart once and never logged;
+    /// the Go error text is fixed and carries no key material. Without the
+    /// Erebruspq framework linked (scripts/setup-runner-erebruspq.rb) this
+    /// reports SEAL_UNAVAILABLE and the app stays classical.
+    private func sealPsk(_ args: [String: Any]?, result: @escaping FlutterResult) {
+        #if canImport(Erebruspq)
+        func arg(_ name: String) -> String { args?[name] as? String ?? "" }
+        let nodeId = arg("nodeId")
+        let nodeWgPublicKey = arg("nodeWgPublicKey")
+        let clientWgPublicKey = arg("clientWgPublicKey")
+        let recipient = arg("pskRecipient")
+        let signature = arg("pskRecipientSig")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var error: NSError?
+            let sealed = ErebruspqSealPSK(nodeId, nodeWgPublicKey, clientWgPublicKey, recipient, signature, &error)
+            DispatchQueue.main.async {
+                if let sealed, error == nil {
+                    result(["psk": sealed.psk, "sealed": sealed.sealed])
+                } else {
+                    result(FlutterError(code: "SEAL_FAILED", message: error?.localizedDescription ?? "sealing failed", details: nil))
+                }
+            }
+        }
+        #else
+        result(FlutterError(code: "SEAL_UNAVAILABLE", message: "Erebruspq is not linked into this build", details: nil))
+        #endif
     }
 
     private func generateWireGuardKeyPair() -> [String: String] {

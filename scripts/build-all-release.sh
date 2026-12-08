@@ -29,6 +29,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}"
+# shellcheck source=libbox-common.sh
+source "${SCRIPT_DIR}/libbox-common.sh"
 
 APP_NAME="ErebrusVPN"
 DIST_DIR="${ROOT_DIR}/dist"
@@ -103,6 +105,27 @@ require_cmd() {
 
 ensure_dist() {
   mkdir -p "${DIST_DIR}"
+}
+
+# ensure_native <output> <stamp kind> <label> <build command...>
+# Builds a native library that is missing, or that was built from other
+# sources than the current ones (see native_stamp in libbox-common.sh).
+ensure_native() {
+  local out="$1" kind="$2" label="$3"
+  shift 3
+  if native_fresh "${out}" "${kind}"; then
+    ok "${label} up to date"
+    return
+  fi
+  if [[ -e "${out}" ]]; then
+    [[ "${SKIP_LIBBOX}" -eq 0 ]] || die \
+      "${label} was not built from the current sources (stale or unstamped); rebuild it or drop --skip-libbox"
+    info "${label} is out of date; rebuilding"
+  else
+    [[ "${SKIP_LIBBOX}" -eq 0 ]] || die "${label} missing and --skip-libbox set"
+    info "Building ${label}…"
+  fi
+  "$@"
 }
 
 copy_artifact() {
@@ -188,13 +211,9 @@ ensure_android_signing() {
 }
 
 ensure_libbox_android() {
-  if [[ -f android/app/libs/libbox.aar ]]; then
-    ok "libbox.aar present"
-    return
-  fi
-  [[ "${SKIP_LIBBOX}" -eq 0 ]] || die "android/app/libs/libbox.aar missing and --skip-libbox set"
-  info "Building Android libbox.aar…"
-  ./scripts/build-libbox.sh
+  # The aar also binds the erebruspq bridge MainActivity calls for SealPSK.
+  ensure_native android/app/libs/libbox.aar android "Android libbox.aar" \
+    ./scripts/build-libbox.sh
 }
 
 build_android_playstore() {
@@ -242,13 +261,15 @@ build_android() {
 # ---------------------------------------------------------------------------
 
 ensure_libbox_ios() {
-  if [[ -d ios/Frameworks/Libbox.xcframework ]]; then
-    ok "iOS Libbox.xcframework present"
-    return
-  fi
-  [[ "${SKIP_LIBBOX}" -eq 0 ]] || die "ios/Frameworks/Libbox.xcframework missing and --skip-libbox set"
-  info "Building iOS Libbox.xcframework…"
-  ./scripts/build-libbox-ios.sh
+  ensure_native ios/Frameworks/Libbox.xcframework ios-libbox "iOS Libbox.xcframework" \
+    ./scripts/build-libbox-ios.sh
+}
+
+ensure_erebruspq() {
+  local p="$1"
+  ensure_native "${p}/Frameworks/Erebruspq.xcframework" erebruspq "${p} Erebruspq.xcframework" \
+    ./scripts/build-erebruspq-apple.sh "${p}"
+  ruby scripts/setup-runner-erebruspq.rb "${p}"
 }
 
 build_ios() {
@@ -257,6 +278,7 @@ build_ios() {
   info "iOS IPA (App Store / TestFlight)"
   require_cmd xcodebuild
   ensure_libbox_ios
+  ensure_erebruspq ios
 
   if [[ -f scripts/setup-ios-tunnel.rb ]]; then
     info "Ensuring ErebrusTunnel target is wired"
@@ -330,13 +352,8 @@ verify_ios_ipa() {
 # ---------------------------------------------------------------------------
 
 ensure_libbox_macos() {
-  if [[ -d macos/Frameworks/Libbox.xcframework ]]; then
-    ok "macOS Libbox.xcframework present"
-    return
-  fi
-  [[ "${SKIP_LIBBOX}" -eq 0 ]] || die "macos/Frameworks/Libbox.xcframework missing and --skip-libbox set"
-  info "Building macOS Libbox.xcframework…"
-  ./scripts/build-libbox-macos.sh
+  ensure_native macos/Frameworks/Libbox.xcframework macos-libbox "macOS Libbox.xcframework" \
+    ./scripts/build-libbox-macos.sh
 }
 
 build_macos() {
@@ -346,6 +363,7 @@ build_macos() {
   require_cmd xcodebuild
   ensure_libbox_macos
   ruby scripts/setup-macos-tunnel.rb || warn "setup-macos-tunnel.rb returned non-zero"
+  ensure_erebruspq macos
 
   python3 scripts/generate-desktop-assets.py
   local define_args
@@ -678,7 +696,8 @@ Available targets (pass as args; default = all supported on this host):
 Flags:
   --skip-tests         Skip flutter analyze + flutter test
   --skip-verify        Skip IPA / .app version checks
-  --skip-libbox        Do not rebuild libbox if missing (fail instead)
+  --skip-libbox        Do not build a native library that is missing or out
+                       of date (fail instead)
   --list               Show this help
   -h, --help           Show usage
 

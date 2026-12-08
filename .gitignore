@@ -64,6 +64,10 @@ android/release-keys/
 # sing-box libbox binaries (build via scripts/build-libbox*.sh)
 /android/app/libs/libbox.aar
 /macos/Frameworks/Libbox.xcframework/
+/macos/Frameworks/Erebruspq.xcframework/
 /ios/Frameworks/Libbox.xcframework/
+/ios/Frameworks/Erebruspq.xcframework/
+/ios/Frameworks/*.stamp
+/macos/Frameworks/*.stamp
 /windows/native/libbox/
 /linux/native/libbox/

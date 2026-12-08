@@ -5,13 +5,15 @@ import '../auth/auth_repository.dart';
 import '../auth/session_exception.dart';
 import '../auth/session_transport.dart';
 import 'gateway_http.dart';
+import 'pq/sealed_provisioner.dart';
+import 'pq/pq_models.dart';
 import 'vpn_models.dart';
 
 export 'gateway_config.dart'
     show kDefaultGatewayUrl, kGatewayUrl, resolveGatewayUrl;
 
 /// Thin HTTP client for the Erebrus gateway discovery + provisioning APIs.
-class GatewayClient {
+class GatewayClient implements PqGateway {
   GatewayClient({
     String? baseUrl,
     this._bearerToken,
@@ -93,6 +95,7 @@ class GatewayClient {
         .toList();
   }
 
+  @override
   Future<CredentialBundle> provisionClient({
     required String nodeId,
     required String wgPublicKey,
@@ -124,6 +127,56 @@ class GatewayClient {
     }
   }
 
+  /// The live client row for this node + WireGuard key, if any.
+  @override
+  Future<VpnClientRow?> findClient({
+    required String nodeId,
+    required String wgPublicKey,
+  }) async {
+    final clients = await listVpnClients();
+    for (final c in clients) {
+      if (!c.isFor(nodeId) || c.wgPublicKey != wgPublicKey) continue;
+      if (c.status == 'deleting') continue;
+      return c;
+    }
+    return null;
+  }
+
+  /// `POST /api/v2/vpn/clients` only, without a PSK. The gateway reuses the
+  /// row for this node and key, and the node replaces the peer in place, so
+  /// this turns a sealed peer classical without deleting it first.
+  @override
+  Future<CredentialBundle> createClient({
+    required String nodeId,
+    required String wgPublicKey,
+    required String name,
+  }) async {
+    final decoded = await _postJson('/api/v2/vpn/clients', {
+      'name': name,
+      'node_id': nodeId,
+      'wg_public_key': wgPublicKey,
+    });
+    return CredentialBundle.fromJson(_unwrapBundle(decoded));
+  }
+
+  /// Registers a peer with a sealed PSK (C2): `wg_psk_sealed`, never
+  /// `wg_preshared_key`. The sealed value is opaque here and is not logged.
+  @override
+  Future<CredentialBundle> createSealedClient({
+    required String nodeId,
+    required String wgPublicKey,
+    required String name,
+    required String wgPskSealed,
+  }) async {
+    final decoded = await _postJson('/api/v2/vpn/clients', {
+      'name': name,
+      'node_id': nodeId,
+      'wg_public_key': wgPublicKey,
+      'wg_psk_sealed': wgPskSealed,
+    });
+    return CredentialBundle.fromJson(_unwrapBundle(decoded));
+  }
+
   /// Returns credentials for an existing gateway client row (same node + WG key).
   Future<CredentialBundle?> fetchExistingClientBundle({
     required String nodeId,
@@ -132,12 +185,12 @@ class GatewayClient {
     try {
       final clients = await listVpnClients();
       for (final c in clients) {
-        if (c.nodeId != nodeId || c.wgPublicKey != wgPublicKey) continue;
+        if (!c.isFor(nodeId) || c.wgPublicKey != wgPublicKey) continue;
         if (c.status == 'deleting') continue;
         return await fetchClientConfig(c.id);
       }
     } on GatewayException catch (e) {
-      if (e.blocksAuthenticatedRequest) rethrow;
+      if (e.blocksProvisioningFallback) rethrow;
     } catch (_) {}
     return null;
   }
@@ -152,6 +205,7 @@ class GatewayClient {
         .toList();
   }
 
+  @override
   Future<CredentialBundle> fetchClientConfig(String clientId) async {
     final decoded = await _getJson('/api/v2/vpn/clients/$clientId/config');
     return CredentialBundle.fromJson(_unwrapBundle(decoded));
@@ -247,7 +301,8 @@ class GatewayException implements Exception {
       code == 'VPN_DEVICE_LIMIT' || code == 'VPN_DEVICE_PAUSED';
 
   bool get blocksProvisioningFallback =>
-      blocksAuthenticatedRequest || isDeviceLimitReached || isPlanLimitRejected;
+      blocksAuthenticatedRequest || isDeviceLimitReached || isPlanLimitRejected ||
+      code == PqReason.sealedRequired;
 
   bool get blocksAuthenticatedRequest =>
       isSessionExpired ||
@@ -268,19 +323,32 @@ class VpnClientRow {
     required this.nodeId,
     required this.wgPublicKey,
     required this.status,
+    this.nodePeerId = '',
   });
 
   final String id;
+
+  /// The gateway's own id for the node (`node_id` on the row). It is not the
+  /// id the node directory gives clients; see [nodePeerId].
   final String nodeId;
+
+  /// The node's peer id (`node_peer_id`), the id [VpnNode.id] holds. Empty
+  /// from a gateway that does not send it.
+  final String nodePeerId;
   final String wgPublicKey;
   final String status;
 
   /// Paused by the gateway because the plan no longer covers this device.
   bool get isPlanPaused => status == 'suspended_plan_limit';
 
+  /// Whether this row belongs to the node [VpnNode.id] names.
+  bool isFor(String nodeId) =>
+      nodePeerId.isNotEmpty ? nodePeerId == nodeId : this.nodeId == nodeId;
+
   factory VpnClientRow.fromJson(Map<String, dynamic> j) => VpnClientRow(
     id: (j['id'] ?? '').toString(),
     nodeId: (j['node_id'] ?? '').toString(),
+    nodePeerId: (j['node_peer_id'] ?? '').toString(),
     wgPublicKey: (j['wg_public_key'] ?? '').toString(),
     status: (j['status'] ?? '').toString(),
   );
