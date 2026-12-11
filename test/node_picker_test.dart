@@ -5,10 +5,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:erebrus_vpn/view/home/node_display.dart';
+import 'package:erebrus_vpn/view/home/node_ui_widgets.dart';
 import 'package:erebrus_vpn/view/home/server_sheet.dart';
 import 'package:erebrus_vpn/vpn/gateway_client.dart';
 import 'package:erebrus_vpn/vpn/gateway_controller.dart';
 import 'package:erebrus_vpn/vpn/node_probe.dart';
+import 'package:erebrus_vpn/vpn/pq/pq_models.dart';
 import 'package:erebrus_vpn/vpn/singbox_engine.dart';
 import 'package:erebrus_vpn/vpn/vpn_controller.dart';
 import 'package:erebrus_vpn/vpn/vpn_models.dart';
@@ -56,7 +59,93 @@ VpnNode _node(
   acceptingClients: accepting,
 );
 
+/// The same node with or without a signed post-quantum recipient.
+VpnNode _pqNode({required bool capable}) => VpnNode(
+  id: 'Igloo-LA-US',
+  name: 'Igloo-LA-US',
+  // Shown as the single-glyph globe: the test font wraps a two-letter flag.
+  region: 'X',
+  zone: 'west',
+  did: '',
+  protocols: const ['wireguard'],
+  loadPct: 10,
+  accessMode: 'public',
+  org: _acme,
+  pqCapable: capable,
+  pq: capable
+      ? const NodePqCapability(
+          version: NodePqCapability.supportedVersion,
+          pskRecipient: '${NodePqCapability.recipientPrefix}qqqq',
+          pskRecipientSig: 'c2ln',
+          nodeWgPublicKey: 'd2c=',
+        )
+      : null,
+);
+
 void main() {
+  group('PQ badge', () {
+    Future<Size> pumpRow(WidgetTester tester, NodeDisplay display) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 320,
+              child: NodeCompactRow(
+                display: display,
+                metrics: NodeMetricsColumn(display: display),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      return tester.getSize(find.byType(NodeCompactRow));
+    }
+
+    testWidgets('marks only a node that can take a sealed key', (tester) async {
+      final handle = tester.ensureSemantics();
+      await pumpRow(
+        tester,
+        NodeDisplay.of(_pqNode(capable: true), showPq: true),
+      );
+      expect(find.byType(NodePqBadge), findsOneWidget);
+      expect(find.bySemanticsLabel('Post-quantum capable'), findsOneWidget);
+
+      await pumpRow(
+        tester,
+        NodeDisplay.of(_pqNode(capable: false), showPq: true),
+      );
+      expect(find.byType(NodePqBadge), findsNothing);
+      handle.dispose();
+    });
+
+    testWidgets('is hidden where this device cannot seal', (tester) async {
+      await pumpRow(tester, NodeDisplay.of(_pqNode(capable: true)));
+      expect(find.byType(NodePqBadge), findsNothing);
+    });
+
+    testWidgets('sits under the flag and does not resize the row', (
+      tester,
+    ) async {
+      final node = _pqNode(capable: true);
+      final without = await pumpRow(tester, NodeDisplay.of(node));
+      final column = tester.getSize(find.byType(NodeFlagColumn)).width;
+      final with_ = await pumpRow(tester, NodeDisplay.of(node, showPq: true));
+      expect(with_, without);
+      expect(tester.getSize(find.byType(NodeFlagColumn)).width, column);
+
+      final flag = tester.getRect(find.byType(NodeFlagColumn));
+      final badge = tester.getRect(find.byType(NodePqBadge));
+      expect(
+        badge.top,
+        greaterThan(tester.getRect(find.text('X-West')).bottom),
+      );
+      expect(badge.left, greaterThanOrEqualTo(flag.left));
+      expect(badge.right, lessThanOrEqualTo(flag.right));
+    });
+  });
+
   group('pickerTabFor', () {
     test('a public node run by an org opens the Public tab', () {
       final node = _node('us', org: _acme);

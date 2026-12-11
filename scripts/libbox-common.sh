@@ -20,6 +20,11 @@ export LIBBOX_TAGS="${LIBBOX_TAGS:-with_gvisor,with_quic,with_utls,with_wireguar
 export EREBRUSPQ_PKG="github.com/NetSepio/erebrus-vpn/native/erebruspq"
 export EREBRUSPQ_DIR="${ROOT_DIR}/native/erebruspq"
 
+# Fixes applied on top of the pinned sources. A patch that no longer applies
+# fails the build, so moving a pin means checking whether it is still needed.
+export SING_BOX_PATCH="${ROOT_DIR}/scripts/patches/sing-box.patch"
+export WIREGUARD_GO_PATCH="${ROOT_DIR}/scripts/patches/wireguard-go.patch"
+
 # Build settings that change the output. They are set here, not in each build
 # script, so the scripts that write a stamp and the release scripts that check
 # one compute it from the same values.
@@ -47,10 +52,23 @@ prepare_singbox_source() {
     echo "✗ sing-box commit mismatch: expected ${SING_BOX_COMMIT} got ${actual}"
     exit 1
   fi
+  git apply "${SING_BOX_PATCH}"
+  patch_wireguard_go "${work}"
   go get "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}" \
          "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
   # No `gomobile init`: it only builds OpenAL (unused here) and runs
   # `go install gobind@latest`, which replaces the pinned gobind above.
+}
+
+# Build against a patched copy of the wireguard-go version sing-box pins. The
+# module cache is read-only and shared, so it is not changed.
+patch_wireguard_go() {
+  local dir="$1/wireguard-go" mod="github.com/sagernet/wireguard-go"
+  go mod download "${mod}"
+  cp -R "$(go list -m -f '{{.Dir}}' "${mod}")" "${dir}"
+  chmod -R u+w "${dir}"
+  (cd "${dir}" && git apply "${WIREGUARD_GO_PATCH}")
+  go mod edit -replace="${mod}=${dir}"
 }
 
 # Add the Erebrus Quantum bridge to the sing-box module in the current
@@ -68,7 +86,7 @@ add_erebruspq_module() {
 }
 
 # Native library stamps. Each build writes `<output>.stamp`, a hash of what the
-# output was built from: the pins above, the Go version, the settings that
+# output was built from: the pins and patches above, the Go version, the settings that
 # kind of output is built with, its build scripts and, where it binds the
 # bridge, the Go sources of native/erebruspq. The release scripts rebuild an
 # output whose stamp is missing or different, so a library built from older
@@ -103,13 +121,14 @@ native_inputs_hash() {
 # native_stamp <android|ios-libbox|macos-libbox|erebruspq>
 native_stamp() {
   local common="${ROOT_DIR}/scripts/libbox-common.sh"
+  local patches=("${SING_BOX_PATCH}" "${WIREGUARD_GO_PATCH}")
   case "$1" in
     android) native_inputs_hash "ndk=${NDK_VERSION}" \
-      "${common}" "${ROOT_DIR}/scripts/build-libbox.sh" "${EREBRUSPQ_DIR}" ;;
+      "${common}" "${patches[@]}" "${ROOT_DIR}/scripts/build-libbox.sh" "${EREBRUSPQ_DIR}" ;;
     ios-libbox) native_inputs_hash "" \
-      "${common}" "${ROOT_DIR}/scripts/build-libbox-ios.sh" ;;
+      "${common}" "${patches[@]}" "${ROOT_DIR}/scripts/build-libbox-ios.sh" ;;
     macos-libbox) native_inputs_hash "macos=${EREBRUS_MACOS_DEPLOYMENT_TARGET}" \
-      "${common}" "${ROOT_DIR}/scripts/build-libbox-macos.sh" ;;
+      "${common}" "${patches[@]}" "${ROOT_DIR}/scripts/build-libbox-macos.sh" ;;
     erebruspq) native_inputs_hash "ios=${EREBRUS_IOS_DEPLOYMENT_TARGET} macos=${EREBRUS_MACOS_DEPLOYMENT_TARGET}" \
       "${common}" "${ROOT_DIR}/scripts/build-erebruspq-apple.sh" "${EREBRUSPQ_DIR}" ;;
     *) echo "native_stamp: unknown output $1" >&2; return 2 ;;

@@ -24,7 +24,11 @@ class NodeCompactRow extends StatelessWidget {
       // sibling (e.g. the flag column) is shorter than the main text/metrics block.
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        NodeFlagColumn(flag: d.flag, regionLabel: d.regionCompact),
+        NodeFlagColumn(
+          flag: d.flag,
+          regionLabel: d.regionCompact,
+          showPqBadge: d.showPqBadge,
+        ),
         const SizedBox(width: 13),
         Expanded(child: _NodeMainColumn(display: d, nameSize: nameSize, metrics: metrics)),
       ],
@@ -33,10 +37,16 @@ class NodeCompactRow extends StatelessWidget {
 }
 
 class NodeFlagColumn extends StatelessWidget {
-  const NodeFlagColumn({super.key, required this.flag, required this.regionLabel});
+  const NodeFlagColumn({
+    super.key,
+    required this.flag,
+    required this.regionLabel,
+    this.showPqBadge = false,
+  });
 
   final String flag;
   final String regionLabel;
+  final bool showPqBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -67,7 +77,36 @@ class NodeFlagColumn extends StatelessWidget {
               ),
             ),
           ],
+          if (showPqBadge) ...[
+            const SizedBox(height: 4),
+            const NodePqBadge(),
+          ],
         ],
+      ),
+    );
+  }
+}
+
+/// Marks a node that can take a post-quantum sealed key. Short enough for the
+/// flag column, so it adds no width to the row.
+class NodePqBadge extends StatelessWidget {
+  const NodePqBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: 'Post-quantum capable',
+      excludeSemantics: true,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+        decoration: BoxDecoration(
+          color: AppColors.accent.withValues(alpha: 0.15),
+          borderRadius: BorderRadius.circular(5),
+        ),
+        child: Text(
+          'PQ',
+          style: mono(size: 9.5, weight: FontWeight.w700, color: AppColors.accent, height: 1.1),
+        ),
       ),
     );
   }

@@ -121,7 +121,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: android/app/libs/libbox.aar
-          key: libbox-android-go1.26-ndk${{ env.NDK_VERSION }}-${{ hashFiles('scripts/libbox-common.sh', 'scripts/build-libbox.sh', 'native/erebruspq/**') }}
+          key: libbox-android-go1.26-ndk${{ env.NDK_VERSION }}-${{ hashFiles('scripts/libbox-common.sh', 'scripts/patches/**', 'scripts/build-libbox.sh', 'native/erebruspq/**') }}
 
       # Also used by the APK build to strip libgojni.so (flutter.ndkVersion).
       - name: Setup Android NDK
@@ -198,7 +198,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ matrix.platform }}/Frameworks/Libbox.xcframework
-          key: libbox-${{ matrix.platform }}-go1.26-${{ hashFiles('scripts/libbox-common.sh', format('scripts/build-libbox-{0}.sh', matrix.platform)) }}
+          key: libbox-${{ matrix.platform }}-go1.26-${{ hashFiles('scripts/libbox-common.sh', 'scripts/patches/**', format('scripts/build-libbox-{0}.sh', matrix.platform)) }}
 
       - name: Build libbox
         if: steps.libbox.outputs.cache-hit != 'true'

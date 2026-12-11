@@ -15,8 +15,11 @@
   tunnel.
 - On iOS and macOS the tunnel profile, WireGuard private key included, moved
   out of the system VPN preference into a device-only keychain item.
+- The node list marks the nodes that support it with a PQ badge.
 - On macOS, turning Auto-connect off now stops the system from reconnecting
   the VPN by itself.
+- On Android, a Stealth connection that timed out no longer keeps retrying in
+  the background.
 
 ### Before a workspace requires it
 
@@ -75,6 +78,11 @@ which kind of tunnel a device has.
   `blocked`, with the reason and `POLICY_STALE` when it applies. A resumed
   tunnel shows `pq_psk` only after an egress probe proves it is the sealed
   one. Under `required` a tunnel that is up but unproven shows `blocked`.
+- **PQ badge in the node list**, under the flag, on nodes whose verified
+  recipient lets this app seal a key. A node without it gets a classical
+  tunnel. The badge says what the node supports. The Quantum row says what the
+  current tunnel uses. It is hidden on devices that cannot seal, where every
+  tunnel is classical.
 
 ### Changed
 
@@ -104,7 +112,7 @@ which kind of tunnel a device has.
     access group.
 - **Builds.** Android's `libbox.aar` now binds `erebruspq` into the same Go
   runtime as sing-box. Each native build writes `<output>.stamp`, a hash of
-  its build scripts, pins, the Go version, the NDK version or deployment
+  its build scripts, pins, patches, the Go version, the NDK version or deployment
   targets it was built for and, for the bridge, the Go sources of
   `native/erebruspq`. Other files there, such as `.DS_Store` or tests, do not
   change it. The local release scripts rebuild a library whose stamp is
@@ -116,6 +124,10 @@ which kind of tunnel a device has.
   `gofmt`, `go vet` and `go test -race`. The Apple build job builds and
   caches the framework. A new Android job builds a debug APK with the bridge
   bound into `libbox.aar`.
+- **Patched VPN core.** The libbox builds apply two small patches from
+  `scripts/patches` to the pinned sing-box and wireguard-go sources. A patch
+  that no longer applies fails the build. The sing-box CLI used on Windows and
+  Linux is unchanged.
 
 ### Fixed
 
@@ -127,6 +139,14 @@ which kind of tunnel a device has.
 - **iOS: a tunnel start that failed late left the VPN core running.** When a
   step after the core had started failed, the extension reported the error
   but did not stop it. It now shuts the core down, as macOS already did.
+- **A Stealth connection that timed out kept running in the background.** When
+  the node's Stealth port did not answer, stopping the attempt could miss the
+  WireGuard device that was still starting. It then retried about once a second
+  until the app was closed. Seen on Android; the fix is in the VPN core, so the
+  iOS and macOS builds get it too.
+- **Stopping a connection while it was starting could close the app.** The VPN
+  core's stop and start could each wait for the other, and it ends the process
+  when a stop takes longer than 10 seconds.
 - **A required tunnel could be stopped without its second read.** Two checks
   that overlapped, such as a policy update during a sync, each counted an
   unreadable tunnel as a miss. A sealed tunnel could then be stopped behind

@@ -91,6 +91,7 @@ class ErebrusVpnService : VpnService(), PlatformInterface {
     private var notifTitle: String? = null
     private var notifText: String? = null
 
+    @Volatile
     private var box: BoxService? = null
     private var tunInterface: ParcelFileDescriptor? = null
     private val statsMonitor = LibboxStatsMonitor()
@@ -178,13 +179,14 @@ class ErebrusVpnService : VpnService(), PlatformInterface {
             // side thread so the tunnel executor stays free for stop/transport retries.
             Thread {
                 try {
-                    if (generation != tunnelGeneration) return@Thread
+                    if (generation != tunnelGeneration || box !== service) return@Thread
                     service.start()
-                    if (generation != tunnelGeneration) return@Thread
+                    if (generation != tunnelGeneration || box !== service) return@Thread
                     statsMonitor.start(service)
                     android.util.Log.i("erebrus-singbox", "libbox service.start() returned")
                 } catch (e: Exception) {
-                    if (generation != tunnelGeneration) return@Thread
+                    // Closed on purpose while it was starting, not a failure.
+                    if (generation != tunnelGeneration || box !== service) return@Thread
                     android.util.Log.e("erebrus-singbox", "service.start failed", e)
                     mainHandler.post {
                         SingboxBridge.setLastError(e.message ?: e.toString())
