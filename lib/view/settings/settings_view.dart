@@ -501,6 +501,34 @@ class _SettingsViewState extends State<SettingsView> {
 
   Future<void> _applyDisguise(DisguiseProfile profile) async {
     if (profile.alias == _disguise.alias) return;
+    final tunnelRunning =
+        Get.isRegistered<VpnController>() &&
+        Get.find<VpnController>().tunnelCapturesTraffic;
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: Text(
+          'Erebrus will close',
+          style: grotesk(size: 17, weight: FontWeight.w600),
+        ),
+        content: Text(
+          profile.switchNotice(tunnelRunning: tunnelRunning),
+          style: grotesk(size: 13.5, color: AppColors.textSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Change icon'),
+          ),
+        ],
+      ),
+    );
+    if (proceed != true || !mounted) return;
     final ok = await const DisguiseChannel().set(profile);
     if (!mounted) return;
     if (!ok) {

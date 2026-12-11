@@ -99,6 +99,17 @@ class DisguiseProfile {
   /// platform. Cached because the connect path needs the notification copy
   /// without awaiting a channel call; [DisguiseChannel.current] refreshes it.
   static DisguiseProfile active = erebrus;
+
+  /// What the user is told before switching to this profile. Android removes
+  /// the task of the alias being disabled, so the app closes on the switch;
+  /// the VPN service survives it and the reopened app adopts the tunnel.
+  String switchNotice({required bool tunnelRunning}) {
+    final reopen = 'Android closes Erebrus to change its launcher icon. '
+        'Reopen it from "$label".';
+    return tunnelRunning
+        ? '$reopen Your VPN keeps running while the app is closed.'
+        : reopen;
+  }
 }
 
 /// Platform side of the launcher disguise. Android only — iOS has no way to
