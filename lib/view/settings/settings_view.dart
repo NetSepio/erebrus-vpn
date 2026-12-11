@@ -247,7 +247,7 @@ class _SettingsViewState extends State<SettingsView> {
                 _GroupRow(
                   icon: Icons.power_settings_new,
                   title: 'Auto-connect',
-                  subtitle: PlatformCapabilities.isIOS
+                  subtitle: PlatformCapabilities.supportsOnDemand
                       ? 'Reconnect on demand when your network changes'
                       : 'Connect to your last server when the app opens',
                   trailing: Obx(

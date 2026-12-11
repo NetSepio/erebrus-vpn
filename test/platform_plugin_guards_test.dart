@@ -2,9 +2,11 @@ import 'dart:io';
 
 import 'package:erebrus_vpn/auth/social_login.dart';
 import 'package:erebrus_vpn/platform/android_split_tunnel.dart';
+import 'package:erebrus_vpn/settings/app_settings_controller.dart';
 import 'package:erebrus_vpn/vpn/singbox_engine.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -45,6 +47,33 @@ void main() {
     expect(await SingboxEngine.instance.setOnDemandEnabled(true), isFalse);
     expect(calls, isEmpty);
   }, skip: Platform.isIOS || Platform.isMacOS);
+
+  test('the Auto-connect setting switches Apple On Demand', () async {
+    const channel = MethodChannel('dev.erebrus/singbox');
+    final calls = <Object?>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'setOnDemandEnabled') {
+        calls.add((call.arguments as Map)['enabled']);
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    SharedPreferences.setMockInitialValues({});
+
+    await AppSettingsController().setAutoConnect(true);
+    expect(calls, [true]);
+
+    // A later launch with the setting on turns it on again.
+    await AppSettingsController().load();
+    expect(calls, [true, true]);
+
+    await AppSettingsController().setAutoConnect(false);
+    expect(calls, [true, true, false]);
+
+    // Off stays off at launch.
+    await AppSettingsController().load();
+    expect(calls, [true, true, false]);
+  }, skip: !(Platform.isIOS || Platform.isMacOS));
 
   test('non-Android app listing never invokes the sing-box channel', () async {
     const channel = MethodChannel('dev.erebrus/singbox');

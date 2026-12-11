@@ -1,31 +1,29 @@
 # Changelog
 
-## Unreleased — post-quantum PSK delivery (`feat/pq-ready`)
+## 1.1.0+14 — 2026-12-11
 
 ### TL;DR
 
 - The app can give each WireGuard tunnel a preshared key that only the node
   can open, sealed with a hybrid post-quantum key exchange (ML-KEM-768 +
   X25519). A recording of today's traffic cannot be decrypted later by
-  breaking WireGuard's classical key exchange alone. It is off on every
-  platform until a build turns it on.
+  breaking WireGuard's classical key exchange alone. It is on in the
+  Android and iOS releases, for nodes that support it. macOS, Windows and
+  Linux stay classical in this release.
 - A workspace can require it. Under a `required` policy the app connects only
   with a sealed key, and refuses rather than falling back to a classical
   tunnel.
 - On iOS and macOS the tunnel profile, WireGuard private key included, moved
   out of the system VPN preference into a device-only keychain item.
+- On macOS, turning Auto-connect off now stops the system from reconnecting
+  the VPN by itself.
 
-### Release order
-
-Ship this after the gateway's `feat/pq-ready` is live. The app reads
-`quantum_policy` from the account profile and `pq_capable` from the node
-lists. Against an older gateway it still connects, classically, and
-Diagnostics shows `POLICY_STALE` because the profile carries no policy.
+### Before a workspace requires it
 
 Under `required`, a device that cannot seal cannot connect at all. That means
-Windows and Linux always, and any platform missing from
-`EREBRUS_PQ_PSK_PLATFORMS`, which is every platform in a default build. Ship
-builds with sealing on before a workspace sets `required`.
+macOS, Windows and Linux in this release, and every app older than 1.1.0.
+Update members' phones first. The Quantum row in network diagnostics shows
+which kind of tunnel a device has.
 
 ### Added
 
@@ -43,9 +41,11 @@ builds with sealing on before a workspace sets `required`.
   refuses as unsealed (`SEALED_REQUIRED`) or no longer has (404) is sealed
   again rather than failing the connect.
 - **Per-platform switch.** `--dart-define=EREBRUS_PQ_PSK_PLATFORMS=android,ios,macos`
-  turns sealing on for the listed platforms. The default is empty, so every
-  platform stays classical. Windows and Linux link no Go library and stay
-  classical whatever the list says.
+  turns sealing on for the listed platforms. The releases set `android,ios`.
+  A build that does not pass it stays classical on every platform. Windows and
+  Linux link no Go library and stay classical whatever the list says.
+  `scripts/build-android-release.sh` now reads `.env` for it, like
+  `build-all-release.sh`, and stops when there is no `.env`.
 - **Workspace policy.** The app caches the `quantum_policy` in your profile,
   which the gateway sets to the strictest across your workspaces, and applies
   it from launch. Under `required`:
@@ -119,6 +119,14 @@ builds with sealing on before a workspace sets `required`.
 
 ### Fixed
 
+- **Auto-connect on macOS did not control On Demand.** The setting switched
+  the system's On Demand rule on iOS only, while on a Mac a connect with the
+  setting on enabled the rule too. Turning the setting off then left it
+  active, so the system kept bringing the VPN back up. The setting now
+  switches On Demand on both, at once and at launch.
+- **iOS: a tunnel start that failed late left the VPN core running.** When a
+  step after the core had started failed, the extension reported the error
+  but did not stop it. It now shuts the core down, as macOS already did.
 - **A required tunnel could be stopped without its second read.** Two checks
   that overlapped, such as a policy update during a sync, each counted an
   unreadable tunnel as a miss. A sealed tunnel could then be stopped behind

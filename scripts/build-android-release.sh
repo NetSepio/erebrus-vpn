@@ -33,17 +33,24 @@ fi
 
 FLAVOR="${1:-all}"
 
+# Compile-time settings, EREBRUS_PQ_PSK_PLATFORMS included, come from .env as in
+# build-all-release.sh. Without them the build never seals a PSK.
+if [[ ! -f .env ]]; then
+  echo "Missing .env. Copy .env.example to .env and fill it in." >&2
+  exit 1
+fi
+
 build_playstore() {
   echo "==> Google Play (playstoreRelease AAB)"
   flutter build appbundle --flavor playstore --release \
-    --target-platform android-arm64
+    --target-platform android-arm64 --dart-define-from-file=.env
   echo "    build/app/outputs/bundle/playstoreRelease/app-playstore-release.aab"
 }
 
 build_dappstore() {
   echo "==> Solana dApp Store (dappstoreRelease APK)"
   flutter build apk --flavor dappstore --release \
-    --target-platform android-arm64
+    --target-platform android-arm64 --dart-define-from-file=.env
   echo "    build/app/outputs/flutter-apk/app-dappstore-release.apk"
 }
 

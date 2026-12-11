@@ -1,6 +1,7 @@
 # Platform status
 
-What works today vs what still needs work. Updated 2026-07-25.
+What works today vs what still needs work. Updated 2026-07-25; the sealed
+post-quantum key and auto-connect rows were added 2026-12-11.
 
 ## Tunnel & protocols
 
@@ -21,6 +22,8 @@ macOS use native libbox via `dev.erebrus/singbox`; Windows and Linux use
 
 | Feature | Android | iOS | macOS | Win/Linux |
 |---|---|---|---|---|
+| Sealed post-quantum key (PQ-capable nodes) | Yes | Yes | Built in, off in releases | No |
+| Auto-connect | When the app opens | VPN On Demand | VPN On Demand | When the app opens |
 | Per-app split tunnel | Yes | No (system-wide NE) | No | No |
 | In-app browser via tunnel | WebView → `setAppProxy` | System NE routes all traffic | System NE routes all traffic | System proxy on connect (Win registry / Linux gsettings) |
 | Live RX/TX stats | Yes | Yes (app group) | Yes (app group) | Yes (Clash API `:9090`) |

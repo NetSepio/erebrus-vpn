@@ -20,6 +20,9 @@ without you having to fiddle with settings.
 - **Flexible sign-in** — wallet, Google, Apple, browser, and token flows where supported
 - **Organization nodes** — switch organizations and connect to their public or private nodes
 - **Private browser built in** — Brave Search, tabs, and dark web pages, plus speed, IP, DNS, WebRTC, and IPv6 tools
+- **Post-quantum key delivery** — on Android and iOS, the app seals an extra tunnel key
+  to the node with ML-KEM-768 + X25519, so breaking WireGuard's classical key exchange
+  later is not enough to read traffic recorded today. Needs a node that supports it
 - **Clear diagnostics** — see whether WireGuard, VLESS + REALITY, or Hysteria2 is active
 - **Easy config import** — file import everywhere, plus QR scanning on Android and iOS
 - **Works on phone and desktop** — Android, iOS, macOS, Windows, and Linux
@@ -48,9 +51,10 @@ without you having to fiddle with settings.
 | **Android (Google Play)** | Google Play release channel |
 | **Android (sideload)** | [GitHub Releases](https://github.com/NetSepio/erebrus-vpn/releases) (APKs from CI) |
 | **iOS** | TestFlight / App Store (see [docs/BUILD.md](docs/BUILD.md)) |
-| **Desktop** | Build from source — [docs/BUILD.md](docs/BUILD.md) |
+| **Windows / Linux** | [GitHub Releases](https://github.com/NetSepio/erebrus-vpn/releases) (bundles from CI) |
+| **macOS** | Build from source — [docs/BUILD.md](docs/BUILD.md) |
 
-Current source version: **1.0.12+13**. See [CHANGELOG.md](CHANGELOG.md) for release notes.
+Current source version: **1.1.0+14**. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ---
 
@@ -65,8 +69,10 @@ flutter run
 
 **First-time native tunnel setup**
 
-- **Android / iOS:** `./scripts/build-libbox.sh` (or `build-libbox-ios.sh`)
-- **macOS:** `./scripts/build-libbox-macos.sh`, then `ruby ./scripts/setup-macos-tunnel.rb`
+- **Android:** `./scripts/build-libbox.sh`
+- **iOS:** `./scripts/build-libbox-ios.sh`, then `./scripts/build-erebruspq-apple.sh ios`
+- **macOS:** `./scripts/build-libbox-macos.sh`, `./scripts/build-erebruspq-apple.sh macos`,
+  then `ruby ./scripts/setup-macos-tunnel.rb`
 - **Windows / Linux:** `./scripts/fetch-singbox-cli.sh`, then `./scripts/build-desktop.sh`
 
 **Release artifacts (this machine):** `./scripts/build-all-release.sh` →
@@ -80,9 +86,12 @@ Full setup, signing, and troubleshooting → **[docs/BUILD.md](docs/BUILD.md)**
 | Platform status | [docs/STATUS.md](docs/STATUS.md) |
 | How the app works | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Native tunnel contract | [docs/STEALTH_CLIENT.md](docs/STEALTH_CLIENT.md) |
+| Post-quantum keys: what is covered | [docs/PQ_INVENTORY.md](docs/PQ_INVENTORY.md) |
 
-**CI:** Every push to `main` runs analyze + tests. **Releases:** trigger the
-`Release` workflow manually in GitHub Actions for sideload APKs.
+**CI:** Every push to `main` runs analyze + tests. **Releases:** push a tag that
+matches `pubspec.yaml` (`1.1.0+14` → `v1.1.0`). The `Release` workflow then builds
+Android, Windows and Linux and publishes a GitHub Release with that version's
+CHANGELOG section. Running it manually builds the same files without publishing.
 
 ---
 

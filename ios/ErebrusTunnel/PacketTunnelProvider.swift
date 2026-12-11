@@ -35,6 +35,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 completionHandler(nil)
             } catch {
                 self.log.error("startTunnel failed: \(error.localizedDescription, privacy: .public)")
+                // libbox may already be running, e.g. when the command server
+                // fails to start after it.
+                stopService()
                 completionHandler(error)
             }
         }

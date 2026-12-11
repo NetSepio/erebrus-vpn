@@ -96,7 +96,7 @@ to extend. Per V3 nothing was added; see "Decisions needed".
 | V1 | `native/erebruspq` Go package: `SealPSK`, `VerifyRecipient`, plus Drop's D1 file functions (`GenerateIdentity`, `EncryptFile`, `DecryptFile`, `Fingerprint`, `IsSealed`) on age v1.3.2. `DecryptFile` stages plaintext in a private directory the caller passes. Rebuild the bridge binaries to pick up that signature. Bound into `libbox.aar` on Android (`io.nekohasekai.libbox.erebruspq.Erebruspq`), and into `Erebruspq.xcframework` for Runner on iOS and macOS. |
 | V2 | `SealedPskProvisioner` (`lib/vpn/pq/sealed_provisioner.dart`) seals for PQ-capable nodes, sends `wg_psk_sealed` only, installs the PSK into the sing-box peer (`pre_shared_key`) only when the bundle says `psk_mode: sealed`, and keeps it in `PskStore` (Keychain "this device only" / the excluded Android store, no desktop fallback). |
 | V3 | `VpnController.pqLabel` (`pq_psk` / `classical` / `blocked`), `required` blocking with `PQ_UNAVAILABLE` or `SEALED_REQUIRED`, policy cache with `POLICY_STALE`, a "Quantum" row in network diagnostics. The label comes from live tunnel state: a session resumed at launch is `pq_psk` only after an egress probe through it, and under `required` a tunnel that is up but not proven is `blocked`. A profile without `quantum_policy` keeps the cached policy and marks it stale. |
-| V4 | `EREBRUS_PQ_PSK_PLATFORMS` dart-define, empty by default, so every platform is off. Windows and Linux stay off whatever the list says. |
+| V4 | `EREBRUS_PQ_PSK_PLATFORMS` dart-define, empty by default, so every platform is off. Releases from 1.1.0 set `android,ios`, in `release.yml` and the local `.env`. Windows and Linux stay off whatever the list says. |
 
 ## Plan review
 
