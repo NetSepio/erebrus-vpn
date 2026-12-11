@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 import '../../theme/app_theme.dart';
 import '../../vpn/gateway_controller.dart';
 import '../../vpn/node_probe.dart';
+import '../../vpn/pq/pq_feature_flags.dart';
 import '../../vpn/vpn_controller.dart';
 import '../../vpn/vpn_models.dart';
 import 'node_display.dart';
@@ -753,6 +754,8 @@ class _NodeRow extends StatelessWidget {
       clientPingMs: clientPingMs,
       showActivity: true,
       showDeploymentType: showType,
+      // A device that cannot seal gets a classical tunnel on any node.
+      showPq: PqFeatureFlags.sealedPskEnabled,
     );
     final row = GestureDetector(
       onTap: onTap,

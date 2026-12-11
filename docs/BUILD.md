@@ -34,6 +34,15 @@ It's a large generated binary, so it isn't checked in — build it once per plat
 All scripts share pinned versions via `scripts/libbox-common.sh`
 (`SING_BOX_COMMIT`, `GOMOBILE_VERSION`, `LIBBOX_TAGS`).
 
+They also apply two patches to the pinned sources. Each patch file says what it
+fixes and why:
+
+- `scripts/patches/sing-box.patch`: stopping an instance that is still starting.
+- `scripts/patches/wireguard-go.patch`: a deadlock between stop and start.
+
+A patch that no longer applies fails the build. When you move the sing-box pin,
+check whether each one is still needed.
+
 | Platform | Script | Output |
 |---|---|---|
 | Android arm64 | `./scripts/build-libbox.sh` | `android/app/libs/libbox.aar` |
@@ -58,8 +67,8 @@ flutter run            # arm64 device — can establish a tunnel
 
 CI (`.github/workflows/ci.yml`) builds the macOS and iOS apps unsigned on
 every pull request. It caches each `Libbox.xcframework` under a key made from
-`scripts/libbox-common.sh`, that platform's build script and the Go version,
-so changing a pin there rebuilds libbox. The job also fails if the
+`scripts/libbox-common.sh`, `scripts/patches`, that platform's build script and
+the Go version, so changing a pin or a patch rebuilds libbox. The job also fails if the
 `ErebrusTunnel.appex` extension is not embedded in the app. Signed Apple
 builds still need NetSepio's Apple Developer team (76KW3AMAW5), so they are
 made locally (see [Release builds](#release-builds)).
@@ -174,7 +183,7 @@ Useful flags: `--skip-tests`, `--skip-verify`, single targets
 
 Native libraries (`libbox.aar`, `Libbox.xcframework`, `Erebruspq.xcframework`)
 are rebuilt when missing or out of date. Each build writes `<output>.stamp`, a
-hash of its build scripts, pins and, for the bridge, `native/erebruspq`; a
+hash of its build scripts, pins, patches and, for the bridge, `native/erebruspq`; a
 library with no stamp or a different one is rebuilt. `--skip-libbox` fails
 instead of rebuilding.
 

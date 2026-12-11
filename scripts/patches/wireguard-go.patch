@@ -1,0 +1,23 @@
+sagernet/wireguard-go v0.0.1-beta.7: take the state lock before the IPC lock in
+Device.Close, as Device.Up does and as upstream wireguard-go already does.
+
+Closing a device that was still coming up could deadlock. libbox exits the
+process when a close takes longer than 10 seconds.
+
+diff --git a/device/device.go b/device/device.go
+index 27caad0..e491e53 100644
+--- a/device/device.go
++++ b/device/device.go
+@@ -376,10 +376,10 @@ func (device *Device) RemoveAllPeers() {
+ }
+ 
+ func (device *Device) Close() {
+-	device.ipcMutex.Lock()
+-	defer device.ipcMutex.Unlock()
+ 	device.state.Lock()
+ 	defer device.state.Unlock()
++	device.ipcMutex.Lock()
++	defer device.ipcMutex.Unlock()
+ 	if device.isClosed() {
+ 		return
+ 	}

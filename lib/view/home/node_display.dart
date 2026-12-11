@@ -32,6 +32,7 @@ class NodeDisplay {
     this.showActivity = false,
     this.deploymentTypeLabel,
     this.deploymentTypeColor,
+    this.showPqBadge = false,
   });
 
   final String flag;
@@ -63,6 +64,9 @@ class NodeDisplay {
   /// Shield / Sentinel pill on the tag row (private picker).
   final String? deploymentTypeLabel;
   final Color? deploymentTypeColor;
+  /// PQ pill under the flag (picker): the node can take a sealed key. The
+  /// Quantum row in diagnostics is what shows that a tunnel uses one.
+  final bool showPqBadge;
 
   String get loadLabel {
     if (!showLoad) return '—';
@@ -144,6 +148,7 @@ class NodeDisplay {
     int? clientPingMs,
     bool showActivity = false,
     bool showDeploymentType = false,
+    bool showPq = false,
   }) {
     if (node == null || forcePlaceholder) return placeholder();
     final region = node.region.isEmpty ? 'Erebrus node' : node.region;
@@ -181,6 +186,7 @@ class NodeDisplay {
       showActivity: showActivity,
       deploymentTypeLabel: deploymentTypeLabel,
       deploymentTypeColor: deploymentTypeColor,
+      showPqBadge: showPq && node.offersSealedPsk,
       peerCount: node.wgPeersConnected != null && node.wgPeersRegistered != null
           ? '${node.wgPeersConnected} / ${node.wgPeersRegistered}'
           : null,

@@ -1,0 +1,170 @@
+sing-box v1.11.15: let Close stop an instance that is still starting.
+
+1. transport/wireguard: the endpoint stored its device only after IpcSet, which
+   can block on dialing the detour (VLESS/Hysteria2) when the server does not
+   answer. Close found no device and stopped nothing, so WireGuard retried once
+   a second until the process ended.
+2. box: a Close that ran before every component was registered skipped the rest,
+   which then started anyway.
+
+Needs wireguard-go.patch: with the device stored earlier, Close can meet
+Device.Up, and the two take their locks in opposite order.
+
+diff --git a/box.go b/box.go
+index b9f04c8..4c5ca17 100644
+--- a/box.go
++++ b/box.go
+@@ -6,6 +6,7 @@ import (
+ 	"io"
+ 	"os"
+ 	"runtime/debug"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+@@ -45,6 +46,7 @@ type Box struct {
+ 	router     *route.Router
+ 	services   []adapter.LifecycleService
+ 	done       chan struct{}
++	access     sync.Mutex
+ }
+ 
+ type Options struct {
+@@ -342,6 +344,24 @@ func (s *Box) Start() error {
+ }
+ 
+ func (s *Box) preStart() error {
++	err := s.initialize()
++	if err != nil {
++		return err
++	}
++	return adapter.Start(adapter.StartStateStart, s.outbound, s.network, s.connection, s.router)
++}
++
++// initialize registers every component as started. Close skips a component that
++// is not, so it must not run halfway through this: the rest would then start
++// after Close returned, with nothing left to stop it.
++func (s *Box) initialize() error {
++	s.access.Lock()
++	defer s.access.Unlock()
++	select {
++	case <-s.done:
++		return os.ErrClosed
++	default:
++	}
+ 	monitor := taskmonitor.New(s.logger, C.StartTimeout)
+ 	monitor.Start("start logger")
+ 	err := s.logFactory.Start()
+@@ -353,15 +373,7 @@ func (s *Box) preStart() error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	err = adapter.Start(adapter.StartStateInitialize, s.network, s.connection, s.router, s.outbound, s.inbound, s.endpoint)
+-	if err != nil {
+-		return err
+-	}
+-	err = adapter.Start(adapter.StartStateStart, s.outbound, s.network, s.connection, s.router)
+-	if err != nil {
+-		return err
+-	}
+-	return nil
++	return adapter.Start(adapter.StartStateInitialize, s.network, s.connection, s.router, s.outbound, s.inbound, s.endpoint)
+ }
+ 
+ func (s *Box) start() error {
+@@ -401,12 +413,15 @@ func (s *Box) start() error {
+ }
+ 
+ func (s *Box) Close() error {
++	s.access.Lock()
+ 	select {
+ 	case <-s.done:
++		s.access.Unlock()
+ 		return os.ErrClosed
+ 	default:
+ 		close(s.done)
+ 	}
++	s.access.Unlock()
+ 	err := common.Close(
+ 		s.inbound, s.outbound, s.endpoint, s.router, s.connection, s.network,
+ 	)
+diff --git a/transport/wireguard/endpoint.go b/transport/wireguard/endpoint.go
+index 3801640..d6dd6bf 100644
+--- a/transport/wireguard/endpoint.go
++++ b/transport/wireguard/endpoint.go
+@@ -9,6 +9,7 @@ import (
+ 	"net/netip"
+ 	"os"
+ 	"strings"
++	"sync"
+ 
+ 	"github.com/sagernet/sing/common"
+ 	E "github.com/sagernet/sing/common/exceptions"
+@@ -32,6 +33,8 @@ type Endpoint struct {
+ 	device         *device.Device
+ 	pause          pause.Manager
+ 	pauseCallback  *list.Element[pause.Callback]
++	access         sync.Mutex
++	closed         bool
+ }
+ 
+ func NewEndpoint(options EndpointOptions) (*Endpoint, error) {
+@@ -164,8 +167,14 @@ func (e *Endpoint) Start(resolve bool) error {
+ 			}
+ 		}
+ 	}
++	e.access.Lock()
++	if e.closed {
++		e.access.Unlock()
++		return os.ErrClosed
++	}
+ 	err := e.tunDevice.Start()
+ 	if err != nil {
++		e.access.Unlock()
+ 		return err
+ 	}
+ 	logger := &device.Logger{
+@@ -178,6 +187,10 @@ func (e *Endpoint) Start(resolve bool) error {
+ 	}
+ 	wgDevice := device.NewDevice(e.options.Context, e.tunDevice, bind, logger, e.options.Workers)
+ 	e.tunDevice.SetDevice(wgDevice)
++	// IpcSet below can block on dialing the detour. Publish the device first, so
++	// a Close that arrives meanwhile stops it instead of finding nothing.
++	e.device = wgDevice
++	e.access.Unlock()
+ 	ipcConf := e.ipcConf
+ 	for _, peer := range e.peers {
+ 		ipcConf += peer.GenerateIpcLines()
+@@ -186,7 +199,11 @@ func (e *Endpoint) Start(resolve bool) error {
+ 	if err != nil {
+ 		return E.Cause(err, "setup wireguard: \n", ipcConf)
+ 	}
+-	e.device = wgDevice
++	e.access.Lock()
++	defer e.access.Unlock()
++	if e.closed {
++		return os.ErrClosed
++	}
+ 	e.pause = service.FromContext[pause.Manager](e.options.Context)
+ 	if e.pause != nil {
+ 		e.pauseCallback = e.pause.RegisterCallback(e.onPauseUpdated)
+@@ -209,11 +226,15 @@ func (e *Endpoint) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
+ }
+ 
+ func (e *Endpoint) Close() error {
+-	if e.device != nil {
+-		e.device.Close()
++	e.access.Lock()
++	e.closed = true
++	wgDevice, pauseCallback := e.device, e.pauseCallback
++	e.access.Unlock()
++	if wgDevice != nil {
++		wgDevice.Close()
+ 	}
+-	if e.pauseCallback != nil {
+-		e.pause.UnregisterCallback(e.pauseCallback)
++	if pauseCallback != nil {
++		e.pause.UnregisterCallback(pauseCallback)
+ 	}
+ 	return nil
+ }
