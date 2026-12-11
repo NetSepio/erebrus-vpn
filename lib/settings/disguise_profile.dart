@@ -102,12 +102,16 @@ class DisguiseProfile {
 
   /// What the user is told before switching to this profile. Android removes
   /// the task of the alias being disabled, so the app closes on the switch;
-  /// the VPN service survives it and the reopened app adopts the tunnel.
+  /// the VPN service survives it and the reopened app adopts the tunnel. The
+  /// notification copy is fixed when a tunnel starts, so a running one keeps
+  /// the old name until the next connect.
   String switchNotice({required bool tunnelRunning}) {
-    final reopen = 'Android closes Erebrus to change its launcher icon. '
+    final reopen =
+        'Android closes Erebrus to change its launcher icon. '
         'Reopen it from "$label".';
     return tunnelRunning
-        ? '$reopen Your VPN keeps running while the app is closed.'
+        ? '$reopen Your VPN keeps running while the app is closed. '
+              'Its notification keeps the old name until you reconnect.'
         : reopen;
   }
 }

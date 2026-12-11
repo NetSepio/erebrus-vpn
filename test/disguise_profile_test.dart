@@ -125,8 +125,10 @@ void main() {
       expect(idle, contains('"${profile.label}"'),
           reason: '${profile.id} must say which icon to reopen from');
       expect(idle, isNot(contains('keeps running')));
-      expect(profile.switchNotice(tunnelRunning: true),
-          contains('VPN keeps running'));
+      final running = profile.switchNotice(tunnelRunning: true);
+      expect(running, contains('VPN keeps running'));
+      expect(running, contains('keeps the old name until you reconnect'),
+          reason: 'the running tunnel still shows its old notification');
     }
   });
 

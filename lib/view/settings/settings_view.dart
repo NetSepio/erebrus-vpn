@@ -501,9 +501,12 @@ class _SettingsViewState extends State<SettingsView> {
 
   Future<void> _applyDisguise(DisguiseProfile profile) async {
     if (profile.alias == _disguise.alias) return;
+    // Only a connected tunnel outlives the app screen as a working VPN. A
+    // connect in progress is driven from here and ends with it, and a kill
+    // switch that is blocking carries no traffic.
     final tunnelRunning =
         Get.isRegistered<VpnController>() &&
-        Get.find<VpnController>().tunnelCapturesTraffic;
+        Get.find<VpnController>().isConnected;
     final proceed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
