@@ -290,9 +290,7 @@ class SingboxEngine {
   /// Configures Apple VPN On Demand. Other platforms retain their existing
   /// app-launch auto-connect behavior and report this capability as absent.
   Future<bool> setOnDemandEnabled(bool enabled) async {
-    if (!PlatformCapabilities.isIOS && !PlatformCapabilities.isMacOS) {
-      return false;
-    }
+    if (!PlatformCapabilities.supportsOnDemand) return false;
     try {
       return await _method.invokeMethod<bool>('setOnDemandEnabled', {
             'enabled': enabled,

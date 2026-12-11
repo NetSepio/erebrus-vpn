@@ -21,10 +21,14 @@ concurrency:
 # builds under a tagged version. Bump it with the local toolchain, after
 # `flutter analyze` and `flutter test` pass on the new version.
 # Public production endpoints are baked into every build's .env.
+# EREBRUS_PQ_PSK_PLATFORMS is a compile-time switch, so it goes to flutter build
+# as a --dart-define; a value in the bundled .env does nothing. Only Android is
+# built here from this list. iOS is built locally and reads it from .env.
 env:
   FLUTTER_VERSION: "3.47.7"
   EREBRUS_WEB_ORIGIN: https://erebrus.io
   GATEWAY_URL: https://gateway.erebrus.io
+  EREBRUS_PQ_PSK_PLATFORMS: android,ios
 
 jobs:
   prepare:
@@ -256,8 +260,8 @@ jobs:
             echo "GATEWAY_URL=${GATEWAY_URL}"
             echo "GOOGLE_LOGIN_ENABLED=${GOOGLE_LOGIN_ENABLED}"
           } > .env
-          flutter build apk --flavor playstore --release
-          flutter build appbundle --flavor playstore --release
+          flutter build apk --flavor playstore --release --dart-define=EREBRUS_PQ_PSK_PLATFORMS="${EREBRUS_PQ_PSK_PLATFORMS}"
+          flutter build appbundle --flavor playstore --release --dart-define=EREBRUS_PQ_PSK_PLATFORMS="${EREBRUS_PQ_PSK_PLATFORMS}"
 
       # The dApp Store build has no Google login: its signing key is not
       # registered in Google Cloud, so the button would only fail.
@@ -271,7 +275,7 @@ jobs:
             echo "GATEWAY_URL=${GATEWAY_URL}"
             echo "GOOGLE_LOGIN_ENABLED=false"
           } > .env
-          flutter build apk --flavor dappstore --release
+          flutter build apk --flavor dappstore --release --dart-define=EREBRUS_PQ_PSK_PLATFORMS="${EREBRUS_PQ_PSK_PLATFORMS}"
 
       - name: Package and verify signatures
         env:

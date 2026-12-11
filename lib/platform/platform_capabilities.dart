@@ -35,6 +35,10 @@ class PlatformCapabilities {
   static bool get isMacOS => !kIsWeb && Platform.isMacOS;
   static bool get isIOS => !kIsWeb && Platform.isIOS;
 
+  /// The system can bring the saved tunnel up by itself (VPN On Demand). The
+  /// Auto-connect setting switches it on and off there.
+  static bool get supportsOnDemand => isIOS || isMacOS;
+
   static bool get supportsEmbeddedBrowser => isMobile || isDesktop;
 
   /// Camera-based VPN configuration import is intentionally phone/tablet only.

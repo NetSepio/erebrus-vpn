@@ -7,7 +7,7 @@ From "just cloned" to "connected to a VPN", in order.
 - **Flutter** (stable) — `flutter doctor` should be all green for the platforms
   you target. See https://docs.flutter.dev/get-started/install.
 - For Android: Android Studio + an SDK + an arm64 device or emulator.
-- For the native tunnel build (step 3): **Go 1.23–1.26** and the **Android NDK**. Go 1.27 cannot link sing-box v1.11.15 (the app crashes when connecting); `build-libbox.sh` rejects such a build.
+- For the native tunnel build (step 3): **Go 1.25 or 1.26** and the **Android NDK**. The post-quantum bridge needs 1.25. Go 1.27 cannot link sing-box v1.11.15 (the app crashes when connecting); `build-libbox.sh` rejects such a build. With a newer Go installed, prefix the build scripts with `GOTOOLCHAIN=go1.26.11`.
 
 ## 2. Run the app (UI only)
 
@@ -39,6 +39,7 @@ All scripts share pinned versions via `scripts/libbox-common.sh`
 | Android arm64 | `./scripts/build-libbox.sh` | `android/app/libs/libbox.aar` |
 | iOS device + sim | `./scripts/build-libbox-ios.sh` | `ios/Frameworks/Libbox.xcframework` |
 | macOS M + Intel | `./scripts/build-libbox-macos.sh` | `macos/Frameworks/Libbox.xcframework` |
+| iOS + macOS post-quantum bridge | `./scripts/build-erebruspq-apple.sh [ios\|macos\|all]` | `<platform>/Frameworks/Erebruspq.xcframework` |
 | All of the above | `./scripts/build-libbox-all.sh` | Android + iOS + macOS |
 
 Windows and Linux have **no libbox** — `gomobile bind` only targets
@@ -80,6 +81,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how a bundle becomes a live tunnel.
 
 ```bash
 ./scripts/build-libbox-macos.sh
+./scripts/build-erebruspq-apple.sh macos
 ruby ./scripts/setup-macos-tunnel.rb
 flutter run -d macos
 ```
@@ -124,6 +126,7 @@ proxy-mode MVP.
 
 ```bash
 ./scripts/build-libbox-ios.sh
+./scripts/build-erebruspq-apple.sh ios
 ruby ./scripts/setup-ios-tunnel.rb   # once — adds ErebrusTunnel target to Xcode
 flutter run -d <iphone-device-id>
 ```
@@ -175,9 +178,23 @@ hash of its build scripts, pins and, for the bridge, `native/erebruspq`; a
 library with no stamp or a different one is rebuilt. `--skip-libbox` fails
 instead of rebuilding.
 
+### Post-quantum sealing
+
+`EREBRUS_PQ_PSK_PLATFORMS` lists the platforms whose build seals a
+post-quantum preshared key. Releases use `android,ios`. It is read at compile
+time, so a plain `flutter build` leaves sealing off:
+
+- **GitHub `Release` workflow:** set at the top of `release.yml`.
+- **Local release scripts:** set in `.env` (see `.env.example`), which they pass
+  as `--dart-define-from-file=.env`.
+
+To check a build, connect to a post-quantum node and open network diagnostics.
+The Quantum row should read `pq_psk`.
+
 ### Android stores (standalone)
 
-Configure the two signing blocks in `android/key.properties`, then run:
+Configure the two signing blocks in `android/key.properties` and fill in
+`.env`, then run:
 
 ```bash
 ./scripts/build-android-release.sh all
@@ -201,7 +218,8 @@ matching `libgojni.so`.
 ```bash
 ./scripts/build-all-release.sh ios
 # equivalent:
-./scripts/build-libbox-ios.sh && flutter build ipa --release
+./scripts/build-libbox-ios.sh && ./scripts/build-erebruspq-apple.sh ios
+flutter build ipa --release --dart-define-from-file=.env
 ```
 
 The App Store IPA is written under `build/ios/ipa/` and copied to
@@ -219,8 +237,9 @@ Distribute App → App Store Connect. Bundle IDs: `com.erebrus.vpn` +
 ./scripts/build-all-release.sh macos
 # equivalent local ZIP:
 ./scripts/build-libbox-macos.sh
+./scripts/build-erebruspq-apple.sh macos
 ruby ./scripts/setup-macos-tunnel.rb
-flutter build macos --release
+flutter build macos --release --dart-define-from-file=.env
 ```
 
 `dist/ErebrusVPN-macos-v*.zip` is for sideload / GitHub. For **Mac App Store**

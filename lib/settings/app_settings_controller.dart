@@ -73,7 +73,7 @@ class AppSettingsController extends GetxController {
     if (Get.isRegistered<VpnController>()) {
       Get.find<VpnController>().setMode(defaultProtocol.value);
     }
-    if (PlatformCapabilities.isIOS && autoConnectOnLaunch.value) {
+    if (PlatformCapabilities.supportsOnDemand && autoConnectOnLaunch.value) {
       await SingboxEngine.instance.setOnDemandEnabled(true);
     }
     debugPrint(
@@ -101,7 +101,7 @@ class AppSettingsController extends GetxController {
     autoConnectOnLaunch.value = value;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kAutoConnect, value);
-    if (PlatformCapabilities.isIOS) {
+    if (PlatformCapabilities.supportsOnDemand) {
       await SingboxEngine.instance.setOnDemandEnabled(value);
     }
   }

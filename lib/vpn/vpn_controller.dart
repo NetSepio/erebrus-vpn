@@ -941,8 +941,7 @@ class VpnController extends GetxController {
                 });
                 if (generation != _generation) return;
                 if (terminalRevision == _terminalRevision &&
-                    (PlatformCapabilities.isIOS ||
-                        PlatformCapabilities.isMacOS) &&
+                    PlatformCapabilities.supportsOnDemand &&
                     Get.isRegistered<AppSettingsController>() &&
                     Get.find<AppSettingsController>()
                         .autoConnectOnLaunch
