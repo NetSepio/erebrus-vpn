@@ -118,6 +118,20 @@ void main() {
     }
   });
 
+  test('the switch notice warns that the app closes and the VPN stays up', () {
+    for (final profile in DisguiseProfile.all) {
+      final idle = profile.switchNotice(tunnelRunning: false);
+      expect(idle, contains('closes Erebrus'));
+      expect(idle, contains('"${profile.label}"'),
+          reason: '${profile.id} must say which icon to reopen from');
+      expect(idle, isNot(contains('keeps running')));
+      final running = profile.switchNotice(tunnelRunning: true);
+      expect(running, contains('VPN keeps running'));
+      expect(running, contains('keeps the old name until you reconnect'),
+          reason: 'the running tunnel still shows its old notification');
+    }
+  });
+
   test('lookups fall back to the real profile', () {
     expect(DisguiseProfile.byAlias('.LauncherNotes'), DisguiseProfile.notes);
     expect(DisguiseProfile.byAlias('.LauncherNope'), DisguiseProfile.erebrus);

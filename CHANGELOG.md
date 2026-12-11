@@ -147,6 +147,10 @@ which kind of tunnel a device has.
 - **Stopping a connection while it was starting could close the app.** The VPN
   core's stop and start could each wait for the other, and it ends the process
   when a stop takes longer than 10 seconds.
+- **Android: changing the App disguise closed the app without warning.** Android
+  closes the app to swap its launcher icon. The app now asks first and says
+  which icon to reopen it from. With a VPN connected, it also says that the VPN
+  stays up and that its notification keeps the old name until you reconnect.
 - **A required tunnel could be stopped without its second read.** Two checks
   that overlapped, such as a policy update during a sync, each counted an
   unreadable tunnel as a miss. A sealed tunnel could then be stopped behind
