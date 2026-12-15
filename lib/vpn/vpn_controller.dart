@@ -869,6 +869,7 @@ class VpnController extends GetxController {
                 // builds use their OS-managed full-device tunnel.
                 useSystemTunnel: !PlatformCapabilities.usesDesktopVpnRunner,
                 resolvedHosts: resolvedHosts,
+                allowLan: _allowLan,
               );
               _startingClassical = !bundle.installsSealedPsk;
               _probeInstallation = Object();
@@ -1427,6 +1428,11 @@ class VpnController extends GetxController {
       Get.isRegistered<AppSettingsController>() &&
       Get.find<AppSettingsController>().killSwitchEnabled.value;
 
+  /// "Allow LAN access" (on by default); read at each connect.
+  bool get _allowLan =>
+      !Get.isRegistered<AppSettingsController>() ||
+      Get.find<AppSettingsController>().allowLan.value;
+
   SplitTunnelConfig _splitTunnelConfig() {
     if (!Get.isRegistered<AppSettingsController>()) {
       return const SplitTunnelConfig();
@@ -1512,7 +1518,9 @@ class VpnController extends GetxController {
         () => _engine.stop(preserveProxy: true),
       );
       if (generation != _generation) return;
-      final config = SingboxConfigBuilder.killSwitchBlockConfig();
+      final config = SingboxConfigBuilder.killSwitchBlockConfig(
+        allowLan: _allowLan,
+      );
       await _engineOperation<void>(
         generation,
         () => _engine.start(

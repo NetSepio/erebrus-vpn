@@ -286,6 +286,23 @@ class _SettingsViewState extends State<SettingsView> {
                     ),
                   ),
                 ),
+                _RowDivider(),
+                _GroupRow(
+                  icon: Icons.lan_outlined,
+                  title: 'Allow LAN access',
+                  subtitleMaxLines: null,
+                  subtitle:
+                      'Reach computers, printers and other devices on your local network while connected. Turn off for a strict full tunnel. Applies on the next connect.',
+                  trailing: Obx(
+                    () => EreToggle(
+                      value: settings.allowLan.value,
+                      onChanged: (v) async {
+                        await settings.setAllowLan(v);
+                        _notifyReconnectForLan();
+                      },
+                    ),
+                  ),
+                ),
                 if (PlatformCapabilities.supportsSplitTunnel) ...[
                   _RowDivider(),
                   Obx(() {
@@ -428,6 +445,20 @@ class _SettingsViewState extends State<SettingsView> {
         ),
       ),
     );
+  }
+
+  /// Route exclusions are fixed when the tunnel starts, as with split tunneling.
+  void _notifyReconnectForLan() {
+    if (!Get.isRegistered<VpnController>()) return;
+    final vpn = Get.find<VpnController>();
+    if (vpn.isConnected || vpn.isBusy) {
+      Get.snackbar(
+        'Reconnect to apply',
+        'Disconnect and connect again for the LAN access change to take effect',
+        snackPosition: SnackPosition.BOTTOM,
+        duration: const Duration(seconds: 4),
+      );
+    }
   }
 
   /// Launcher disguise picker. Switching enables one `<activity-alias>` and
@@ -1304,7 +1335,10 @@ class _GroupRow extends StatelessWidget {
                     Text(
                       subtitle!,
                       maxLines: subtitleMaxLines,
-                      overflow: TextOverflow.ellipsis,
+                      // Ellipsis with no line limit still cuts at one line.
+                      overflow: subtitleMaxLines == null
+                          ? TextOverflow.visible
+                          : TextOverflow.ellipsis,
                       style: grotesk(
                         size: 11.5,
                         weight: FontWeight.w400,

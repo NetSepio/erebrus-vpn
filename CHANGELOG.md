@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.1.1+15 — 2026-12-15
+
+### Added
+
+- **Allow LAN access**, a new setting next to Split tunneling, on by default.
+  While the VPN is connected, apps can reach devices on the same local
+  network, such as Erebrus AI talking to a computer on the same Wi-Fi
+  (NetSepio/erebrus-ai#10). Private (10/8, 172.16/12, 192.168/16, fc00::/7),
+  link-local (169.254/16, fe80::/10) and multicast (224/4, ff00::/8)
+  destinations stay on the physical network. Public traffic still goes
+  through the tunnel. Turn it off for a strict full tunnel. A change applies
+  on the next connect.
+  - Android 13 and later exclude these routes from the VPN with
+    `excludeRoute`. Older Android versions leave them out of the VPN's routes.
+    iOS and macOS set them as excluded routes.
+  - The tunnel's own DNS address (172.19.0.0/30) stays inside the tunnel.
+  - With the setting on, the kill switch also leaves the local network
+    reachable. It still blocks everything else.
+  - On Windows and Linux, private addresses sent to the local proxy go
+    direct instead of to the exit node.
+
+### Fixed
+
+- Settings rows with a longer description now show all of it. They were cut
+  off after one line: the new Allow LAN access row, App disguise while the
+  app is disguised, and Kill switch on Windows and Linux.
+
 ## 1.1.0+14 — 2026-12-11
 
 ### TL;DR
