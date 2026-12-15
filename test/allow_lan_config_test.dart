@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
 
+import 'package:erebrus_vpn/platform/platform_capabilities.dart';
 import 'package:erebrus_vpn/vpn/vpn_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -15,7 +16,8 @@ final _bundle = CredentialBundle.fromJson({
     'address': '10.0.0.7/32, fd00:64:64::7/128',
     'dns': '10.0.0.1',
   },
-  'vless_uri': 'vless://b831381d-6324-4d53-ad4f-8cda48b30811@203.0.113.10:8443?security=reality&pbk=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&sid=0123abcd#node',
+  'vless_uri':
+      'vless://b831381d-6324-4d53-ad4f-8cda48b30811@203.0.113.10:8443?security=reality&pbk=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&sid=0123abcd#node',
   'hysteria2_uri': 'hysteria2://pw@203.0.113.10:4443?#node',
   'singbox_profile': {
     'endpoints': [
@@ -65,8 +67,12 @@ Map<String, dynamic> _build(Transport t, {required bool allowLan}) =>
       allowLan: allowLan,
     );
 
-Map _tun(Map<String, dynamic> cfg) =>
-    (cfg['inbounds'] as List).cast<Map>().singleWhere((i) => i['type'] == 'tun');
+bool _hasTun(Map<String, dynamic> cfg) =>
+    (cfg['inbounds'] as List).cast<Map>().any((i) => i['type'] == 'tun');
+
+Map _tun(Map<String, dynamic> cfg) => (cfg['inbounds'] as List)
+    .cast<Map>()
+    .singleWhere((i) => i['type'] == 'tun');
 
 List<Map> _rules(Map<String, dynamic> cfg) =>
     ((cfg['route'] as Map)['rules'] as List).cast<Map>();
@@ -91,8 +97,8 @@ void main() {
     for (final t in Transport.values) {
       test('${t.name}: TUN excludes LAN ranges and routes private direct', () {
         final cfg = _build(t, allowLan: true);
-        final excludes =
-            (_tun(cfg)['route_exclude_address'] as List).cast<String>();
+        final excludes = (_tun(cfg)['route_exclude_address'] as List)
+            .cast<String>();
         expect(excludes, SingboxConfigBuilder.lanExcludeAddresses);
         for (final r in [
           '10.0.0.0/8',
@@ -119,16 +125,18 @@ void main() {
     test('172.16.0.0/12 is excluded except the TUN /30 and its DNS', () {
       final excludes = SingboxConfigBuilder.lanExcludeAddresses;
       // The TUN network stays routed into the tunnel.
-      for (final ip in ['172.19.0.0', '172.19.0.1', '172.19.0.2', '172.19.0.3']) {
+      for (final ip in [
+        '172.19.0.0',
+        '172.19.0.1',
+        '172.19.0.2',
+        '172.19.0.3',
+      ]) {
         expect(_covers(excludes, ip), isFalse, reason: ip);
       }
       expect(SingboxConfigBuilder.tunAddress, '172.19.0.1/30');
       expect(SingboxConfigBuilder.tunDnsAddress, '172.19.0.2');
       // Everything else in 172.16/12 is excluded, with no overlap.
-      final v4 = excludes
-          .where((c) => c.startsWith('172.'))
-          .map(_span)
-          .toList()
+      final v4 = excludes.where((c) => c.startsWith('172.')).map(_span).toList()
         ..sort((a, b) => a.$1.compareTo(b.$1));
       var excluded = 0;
       for (var i = 0; i < v4.length; i++) {
@@ -154,18 +162,23 @@ void main() {
       expect(_covers(excludes, '192.168.1.20'), isTrue);
     });
 
-    test('kill-switch TUN keeps LAN routes off but blocks everything else', () {
+    test('kill switch keeps LAN routes off but blocks everything else', () {
       final cfg = SingboxConfigBuilder.killSwitchBlockConfig(allowLan: true);
-      expect(
-        _tun(cfg)['route_exclude_address'],
-        SingboxConfigBuilder.lanExcludeAddresses,
-      );
+      if (PlatformCapabilities.usesDesktopVpnRunner) {
+        // Windows and Linux block at the local proxy, with no TUN to exclude
+        // routes from: LAN traffic never goes through the proxy.
+        expect(_hasTun(cfg), isFalse);
+      } else {
+        expect(
+          _tun(cfg)['route_exclude_address'],
+          SingboxConfigBuilder.lanExcludeAddresses,
+        );
+      }
       expect((cfg['route'] as Map)['final'], 'block');
       expect((cfg['route'] as Map)['rules'], isNull);
-      expect(
-        (cfg['outbounds'] as List).cast<Map>().map((o) => o['type']),
-        ['block'],
-      );
+      expect((cfg['outbounds'] as List).cast<Map>().map((o) => o['type']), [
+        'block',
+      ]);
     });
 
     test('desktop proxy mode still routes private destinations direct', () {
@@ -199,7 +212,11 @@ void main() {
       );
       expect(_tun(cfg).containsKey('route_exclude_address'), isFalse);
       final ks = SingboxConfigBuilder.killSwitchBlockConfig();
-      expect(_tun(ks).containsKey('route_exclude_address'), isFalse);
+      if (PlatformCapabilities.usesDesktopVpnRunner) {
+        expect(_hasTun(ks), isFalse);
+      } else {
+        expect(_tun(ks).containsKey('route_exclude_address'), isFalse);
+      }
     });
   });
 
@@ -213,7 +230,8 @@ void main() {
         final dir = await Directory.systemTemp.createTemp('erebrus-lan-');
         addTearDown(() => dir.delete(recursive: true));
         final configs = {
-          for (final t in Transport.values) t.name: _build(t, allowLan: allowLan),
+          for (final t in Transport.values)
+            t.name: _build(t, allowLan: allowLan),
           'killSwitch': SingboxConfigBuilder.killSwitchBlockConfig(
             allowLan: allowLan,
           ),
