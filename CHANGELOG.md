@@ -21,6 +21,12 @@
   - On Windows and Linux, private addresses sent to the local proxy go
     direct instead of to the exit node.
 
+### Fixed
+
+- Settings rows with a longer description now show all of it. They were cut
+  off after one line: the new Allow LAN access row, App disguise while the
+  app is disguised, and Kill switch on Windows and Linux.
+
 ## 1.1.0+14 — 2026-12-11
 
 ### TL;DR

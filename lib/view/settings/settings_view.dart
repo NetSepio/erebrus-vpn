@@ -1335,7 +1335,10 @@ class _GroupRow extends StatelessWidget {
                     Text(
                       subtitle!,
                       maxLines: subtitleMaxLines,
-                      overflow: TextOverflow.ellipsis,
+                      // Ellipsis with no line limit still cuts at one line.
+                      overflow: subtitleMaxLines == null
+                          ? TextOverflow.visible
+                          : TextOverflow.ellipsis,
                       style: grotesk(
                         size: 11.5,
                         weight: FontWeight.w400,
