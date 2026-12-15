@@ -6,11 +6,14 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.IpPrefix
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import androidx.annotation.RequiresApi
+import java.net.InetAddress
 import java.util.concurrent.Executors
 import io.nekohasekai.libbox.libbox.BoxService
 import io.nekohasekai.libbox.libbox.InterfaceUpdateListener
@@ -329,9 +332,17 @@ class ErebrusVpnService : VpnService(), PlatformInterface {
             } else if (options.inet6Address.hasNext()) {
                 builder.addRoute("::", 0)
             }
+
+            // "Allow LAN access": the config's `route_exclude_address` (private,
+            // link-local, multicast) stays on the physical network.
+            excludeRoutes(builder, options.inet4RouteExcludeAddress)
+            excludeRoutes(builder, options.inet6RouteExcludeAddress)
             return
         }
 
+        // Before Android 13 there is no excludeRoute. libbox's route range is
+        // the full route set with `route_exclude_address` already subtracted
+        // (sing-tun BuildAutoRouteRanges), so it covers the LAN exclusions.
         val inet4Range = options.inet4RouteRange
         if (inet4Range.hasNext()) {
             while (inet4Range.hasNext()) {
@@ -350,6 +361,22 @@ class ErebrusVpnService : VpnService(), PlatformInterface {
             }
         } else {
             builder.addRoute("::", 0)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun excludeRoutes(builder: Builder, prefixes: RoutePrefixIterator?) {
+        if (prefixes == null) return
+        while (prefixes.hasNext()) {
+            val p = prefixes.next()
+            runCatching {
+                builder.excludeRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+            }.onFailure {
+                android.util.Log.w(
+                    "erebrus-singbox",
+                    "excludeRoute ${p.address()}/${p.prefix()} failed: ${it.message}",
+                )
+            }
         }
     }
 

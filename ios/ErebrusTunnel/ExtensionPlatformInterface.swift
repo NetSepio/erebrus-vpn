@@ -75,6 +75,22 @@ final class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoco
                 ipv4Routes.append(NEIPv4Route.default())
             }
             ipv4Settings.includedRoutes = ipv4Routes
+            // "Allow LAN access": the config's `route_exclude_address` stays on
+            // the physical network. The protocol's includeAllNetworks is off
+            // (see includeAllNetworks() below), so the system honours these.
+            var ipv4Excluded: [NEIPv4Route] = []
+            if let routeIterator = options.getInet4RouteExcludeAddress() {
+                while routeIterator.hasNext() {
+                    guard let route = routeIterator.next() else { continue }
+                    ipv4Excluded.append(NEIPv4Route(
+                        destinationAddress: route.address(),
+                        subnetMask: route.mask()
+                    ))
+                }
+            }
+            if !ipv4Excluded.isEmpty {
+                ipv4Settings.excludedRoutes = ipv4Excluded
+            }
             settings.ipv4Settings = ipv4Settings
 
             if let iterator = options.getInet6Address() {
@@ -100,6 +116,19 @@ final class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoco
                         ipv6Routes.append(NEIPv6Route.default())
                     }
                     ipv6Settings.includedRoutes = ipv6Routes
+                    var ipv6Excluded: [NEIPv6Route] = []
+                    if let routeIterator = options.getInet6RouteExcludeAddress() {
+                        while routeIterator.hasNext() {
+                            guard let route = routeIterator.next() else { continue }
+                            ipv6Excluded.append(NEIPv6Route(
+                                destinationAddress: route.address(),
+                                networkPrefixLength: NSNumber(value: route.prefix())
+                            ))
+                        }
+                    }
+                    if !ipv6Excluded.isEmpty {
+                        ipv6Settings.excludedRoutes = ipv6Excluded
+                    }
                     settings.ipv6Settings = ipv6Settings
                 }
             }
@@ -212,6 +241,11 @@ final class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoco
 
     func underNetworkExtension() -> Bool { true }
 
+    /// Tells libbox to use the gVisor stack (sing-tun requires it here). This is
+    /// not NETunnelProviderProtocol.includeAllNetworks, which TunnelManager
+    /// leaves off: with that on, the system ignores excludedRoutes for local
+    /// networks unless excludeLocalNetworks is also set, and both are fixed in
+    /// the saved profile rather than following "Allow LAN access" per connect.
     func includeAllNetworks() -> Bool { true }
 
     func findConnectionOwner(

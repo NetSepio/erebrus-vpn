@@ -574,6 +574,24 @@ class SingboxConfigBuilder {
   static const String tunAddress = '172.19.0.1/30';
   static const String tunDnsAddress = '172.19.0.2';
 
+  /// Destinations kept off the tunnel when "Allow LAN access" is on: private
+  /// (RFC 1918 / ULA), link-local and multicast ranges, so another app can
+  /// reach a computer on the same Wi-Fi while the VPN is connected.
+  ///
+  /// 172.16.0.0/12 contains the TUN's own [tunAddress] network, which carries
+  /// the tunnel DNS resolver at [tunDnsAddress]. That /30 stays routed into
+  /// the TUN; the rest of 172.16.0.0/12 is excluded as smaller prefixes.
+  static final List<String> lanExcludeAddresses = List.unmodifiable([
+    '10.0.0.0/8',
+    ..._ipv4RangeWithout('172.16.0.0/12', tunAddress),
+    '192.168.0.0/16',
+    '169.254.0.0/16',
+    '224.0.0.0/4',
+    'fc00::/7',
+    'fe80::/10',
+    'ff00::/8',
+  ]);
+
   /// Local mixed inbound used by desktop system proxy mode and explicit tunnel
   /// health probes. Mobile WebViews travel through the system TUN directly.
   static const String localProxyHost = '127.0.0.1';
@@ -650,15 +668,21 @@ class SingboxConfigBuilder {
 
     /// Hostname → IPv4 from [resolveDialHosts]; avoids WG handshake DNS deadlock.
     Map<String, String>? resolvedHosts,
+
+    /// "Allow LAN access": keep [lanExcludeAddresses] off the TUN and route
+    /// private destinations `direct`. False is a strict full tunnel.
+    bool allowLan = false,
   }) {
     if (!bundle.hasWireGuard) {
       throw StateError('credential bundle is missing wireguard fields');
     }
     final config = transport == Transport.wireguard
         ? _buildDirectWireGuard(bundle: bundle, clientPrivateKey: clientPrivateKey,
-            useSystemTunnel: useSystemTunnel, resolvedHosts: resolvedHosts)
+            useSystemTunnel: useSystemTunnel, resolvedHosts: resolvedHosts,
+            allowLan: allowLan)
         : _buildStealth(bundle: bundle, transport: transport, clientPrivateKey: clientPrivateKey,
-            useSystemTunnel: useSystemTunnel, resolvedHosts: resolvedHosts);
+            useSystemTunnel: useSystemTunnel, resolvedHosts: resolvedHosts,
+            allowLan: allowLan);
     if (bundle.installsSealedPsk) {
       // Mark this installation on the existing loopback proxy. Probe traffic
       // must use its WG peer, including when a carrier adds bypass rules.
@@ -679,6 +703,7 @@ class SingboxConfigBuilder {
     required String clientPrivateKey,
     bool useSystemTunnel = true,
     Map<String, String>? resolvedHosts,
+    bool allowLan = false,
   }) {
     final (host, port) = _splitHostPort(bundle.endpoint);
     final peerHost = _peerHost(host, resolvedHosts);
@@ -692,7 +717,7 @@ class SingboxConfigBuilder {
         tunInbound: useSystemTunnel,
         bootstrapDomains: [if (host.isNotEmpty && !_isIpLiteral(host)) host],
       ),
-      'inbounds': _inbounds(includeTun: useSystemTunnel),
+      'inbounds': _inbounds(includeTun: useSystemTunnel, allowLan: allowLan),
       'outbounds': [
         {'type': 'direct', 'tag': 'direct'},
       ],
@@ -715,7 +740,11 @@ class SingboxConfigBuilder {
           ],
         },
       ],
-      'route': _route(finalTag: wgEndpointTag, wgServerHost: peerHost),
+      'route': _route(
+        finalTag: wgEndpointTag,
+        wgServerHost: peerHost,
+        allowLan: allowLan,
+      ),
     });
   }
 
@@ -726,6 +755,7 @@ class SingboxConfigBuilder {
     required String clientPrivateKey,
     bool useSystemTunnel = true,
     Map<String, String>? resolvedHosts,
+    bool allowLan = false,
   }) {
     final profile =
         jsonDecode(jsonEncode(bundle.singboxProfile)) as Map<String, dynamic>;
@@ -812,13 +842,14 @@ class SingboxConfigBuilder {
         tunInbound: useSystemTunnel,
         bootstrapDomains: bootstrapDomains.toList(),
       ),
-      'inbounds': _inbounds(includeTun: useSystemTunnel),
+      'inbounds': _inbounds(includeTun: useSystemTunnel, allowLan: allowLan),
       'endpoints': endpoints,
       'outbounds': outbounds,
       'route': _route(
         finalTag: wgEndpointTag,
         wgServerHost: bypassHost ?? carrierHost,
         extraRules: extraRules,
+        allowLan: allowLan,
       ),
     });
   }
@@ -928,7 +959,10 @@ class SingboxConfigBuilder {
     };
   }
 
-  static List<Map<String, dynamic>> _inbounds({required bool includeTun}) {
+  static List<Map<String, dynamic>> _inbounds({
+    required bool includeTun,
+    bool allowLan = false,
+  }) {
     final inbounds = <Map<String, dynamic>>[];
     if (includeTun) {
       inbounds.add({
@@ -937,6 +971,10 @@ class SingboxConfigBuilder {
         'address': [tunAddress],
         'auto_route': true,
         'strict_route': true,
+        // Native code turns these into excluded routes (Android 13+
+        // excludeRoute, Apple excludedRoutes); older Android gets the full
+        // route set with them already subtracted (inet4/6RouteRange).
+        if (allowLan) 'route_exclude_address': lanExcludeAddresses,
         'stack': 'gvisor',
         'sniff': true,
       });
@@ -993,13 +1031,21 @@ class SingboxConfigBuilder {
   /// Local/bypass rules that must run before [final]. Tunnel DNS capture comes
   /// first so queries to [tunDnsAddress] reach sing-box's DNS module locally.
   /// (sing-box config action name: `hijack-dns`.)
-  static List<Map<String, dynamic>> _localRouteRules({String? wgServerHost}) {
+  ///
+  /// With [allowLan], private destinations that still reach sing-box (the
+  /// local mixed proxy, or a platform that ignores excluded routes) leave on
+  /// the physical network instead of the exit node, which cannot reach them.
+  static List<Map<String, dynamic>> _localRouteRules({
+    String? wgServerHost,
+    bool allowLan = false,
+  }) {
     final rules = <Map<String, dynamic>>[
       {'protocol': 'dns', 'action': 'hijack-dns'},
       {
         'ip_cidr': ['127.0.0.0/8'],
         'outbound': 'direct',
       },
+      if (allowLan) {'ip_is_private': true, 'outbound': 'direct'},
     ];
     if (wgServerHost != null &&
         wgServerHost.isNotEmpty &&
@@ -1013,11 +1059,50 @@ class SingboxConfigBuilder {
     required String finalTag,
     String? wgServerHost,
     List<Map<String, dynamic>> extraRules = const [],
+    bool allowLan = false,
   }) => {
-    'rules': [..._localRouteRules(wgServerHost: wgServerHost), ...extraRules],
+    'rules': [
+      ..._localRouteRules(wgServerHost: wgServerHost, allowLan: allowLan),
+      ...extraRules,
+    ],
     'final': finalTag,
     'auto_detect_interface': true,
   };
+
+  /// IPv4 [range] minus the network of [hole] (both CIDR), as the fewest
+  /// prefixes, in address order. Returns [range] unchanged when they do not
+  /// overlap and nothing when [hole] covers it.
+  static List<String> _ipv4RangeWithout(String range, String hole) {
+    (int, int) parse(String cidr) {
+      final [ip, bits] = cidr.split('/');
+      final value = ip
+          .split('.')
+          .fold(0, (acc, octet) => (acc << 8) | int.parse(octet));
+      final len = int.parse(bits);
+      final mask = len == 0 ? 0 : (0xFFFFFFFF << (32 - len)) & 0xFFFFFFFF;
+      return (value & mask, len);
+    }
+
+    String format(int value, int len) =>
+        '${[for (var s = 24; s >= 0; s -= 8) (value >> s) & 0xFF].join('.')}/$len';
+
+    final (holeBase, holeLen) = parse(hole);
+    List<String> split(int base, int len) {
+      final size = 1 << (32 - len);
+      final holeSize = 1 << (32 - holeLen);
+      // Disjoint: keep the whole prefix.
+      if (holeBase + holeSize <= base || base + size <= holeBase) {
+        return [format(base, len)];
+      }
+      // The hole covers this prefix entirely.
+      if (holeLen <= len) return const [];
+      final half = size >> 1;
+      return [...split(base, len + 1), ...split(base + half, len + 1)];
+    }
+
+    final (base, len) = parse(range);
+    return split(base, len);
+  }
 
   static (String, int) _splitHostPort(String hostPort) {
     // Bracketed IPv6 with port: [2001:db8::1]:51820
@@ -1044,7 +1129,12 @@ class SingboxConfigBuilder {
   ///
   /// Desktop (proxy-only) uses the local mixed inbound so the system proxy is
   /// pointed at a dead end; mobile uses the TUN to block system-wide.
-  static Map<String, dynamic> killSwitchBlockConfig() {
+  ///
+  /// With [allowLan] the TUN keeps [lanExcludeAddresses] off its routes, as the
+  /// connected tunnel does: LAN destinations never cross the internet, so a
+  /// dropped tunnel exposes nothing that "Allow LAN access" did not already
+  /// send outside it. Everything that does reach sing-box is still blocked.
+  static Map<String, dynamic> killSwitchBlockConfig({bool allowLan = false}) {
     if (PlatformCapabilities.usesDesktopVpnRunner) {
       return _withClashApi({
         'log': {'level': 'warn'},
@@ -1073,6 +1163,7 @@ class SingboxConfigBuilder {
           'address': [tunAddress],
           'auto_route': true,
           'strict_route': true,
+          if (allowLan) 'route_exclude_address': lanExcludeAddresses,
           'stack': 'gvisor',
         },
         {

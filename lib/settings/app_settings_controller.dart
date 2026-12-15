@@ -17,6 +17,7 @@ class AppSettingsController extends GetxController {
   static const _kOnboardingSeen = 'settings.onboarding_seen';
   static const _kDnsResolver = 'settings.dns_resolver';
   static const _kBrowserDarkPages = 'settings.browser_dark_pages';
+  static const _kAllowLan = 'settings.allow_lan';
   static const _kSplitTunnelEnabled = 'settings.split_tunnel_enabled';
   static const _kSplitTunnelMode = 'settings.split_tunnel_mode';
   static const _kSplitTunnelInclude = 'settings.split_tunnel_include';
@@ -30,6 +31,11 @@ class AppSettingsController extends GetxController {
   final anonymousDiagnostics = false.obs;
   final dnsResolver = 'system'.obs;
   final splitTunnelEnabled = false.obs;
+
+  /// Keep local-network destinations (private, link-local, multicast) off the
+  /// tunnel so apps can reach devices on the same Wi-Fi. Off is a strict full
+  /// tunnel. Takes effect on the next connect.
+  final allowLan = true.obs;
 
   /// Render light-only web pages dark in the in-app browser (pages with a
   /// native dark theme get it via `prefers-color-scheme` either way).
@@ -58,6 +64,7 @@ class AppSettingsController extends GetxController {
     dnsResolver.value = prefs.getString(_kDnsResolver) ?? 'system';
     onboardingSeen.value = prefs.getBool(_kOnboardingSeen) ?? false;
     splitTunnelEnabled.value = prefs.getBool(_kSplitTunnelEnabled) ?? false;
+    allowLan.value = prefs.getBool(_kAllowLan) ?? true;
     browserDarkPages.value = prefs.getBool(_kBrowserDarkPages) ?? true;
     splitTunnelMode.value = SplitTunnelMode.fromName(
       prefs.getString(_kSplitTunnelMode),
@@ -116,6 +123,12 @@ class AppSettingsController extends GetxController {
     splitTunnelEnabled.value = value;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kSplitTunnelEnabled, value);
+  }
+
+  Future<void> setAllowLan(bool value) async {
+    allowLan.value = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kAllowLan, value);
   }
 
   Future<void> setSplitTunnelMode(SplitTunnelMode mode) async {
