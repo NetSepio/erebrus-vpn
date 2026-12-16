@@ -304,7 +304,13 @@ void main() {
 
   group('platform support', () {
     test('seals wherever the erebruspq bridge is linked', () {
-      expect(PqPlatformSupport.bridgePlatforms, {'android', 'ios', 'macos'});
+      expect(PqPlatformSupport.bridgePlatforms, {
+        'android',
+        'ios',
+        'macos',
+        'windows',
+        'linux',
+      });
       expect(
         PqPlatformSupport.canSeal,
         PqPlatformSupport.bridgePlatforms.contains(
@@ -1244,7 +1250,7 @@ void main() {
 
     tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-    Future<SealedPsk> callSeal() => const PskSealer().seal(
+    Future<SealedPsk> callSeal() => const PskSealer(useHelper: false).seal(
       nodeId: 'n',
       nodeWgPublicKey: _nodeWgKey,
       clientWgPublicKey: 'c',

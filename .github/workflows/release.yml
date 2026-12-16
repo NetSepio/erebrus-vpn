@@ -399,6 +399,12 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
+      # CMake builds erebrus-seal, the post-quantum seal helper, with Go.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: native/erebruspq/go.sum
+
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
@@ -446,6 +452,12 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
+
+      # CMake builds erebrus-seal, the post-quantum seal helper, with Go.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: native/erebruspq/go.sum
 
       - name: Configure build env
         env:

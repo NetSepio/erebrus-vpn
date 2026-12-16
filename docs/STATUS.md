@@ -22,7 +22,7 @@ macOS use native libbox via `dev.erebrus/singbox`; Windows and Linux use
 
 | Feature | Android | iOS | macOS | Win/Linux |
 |---|---|---|---|---|
-| Sealed post-quantum key (PQ-capable nodes) | Yes | Yes | Yes | No |
+| Sealed post-quantum key (PQ-capable nodes) | Yes | Yes | Yes | Yes (`erebrus-seal` helper) |
 | Auto-connect | When the app opens | VPN On Demand | VPN On Demand | When the app opens |
 | Per-app split tunnel | Yes | No (system-wide NE) | No | No |
 | In-app browser via tunnel | WebView → `setAppProxy` | System NE routes all traffic | System NE routes all traffic | System proxy on connect (Win registry / Linux gsettings) |

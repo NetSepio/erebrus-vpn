@@ -54,6 +54,8 @@ add_subdirectory("runner")
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../scripts/singbox-runtime.cmake")
 erebrus_bundle_singbox(${BINARY_NAME} windows-amd64)
+include("${CMAKE_CURRENT_SOURCE_DIR}/../scripts/erebrus-seal-runtime.cmake")
+erebrus_bundle_seal(${BINARY_NAME} windows-amd64)
 
 
 # Generated plugin build rules, which manage building the plugins and adding
@@ -101,6 +103,8 @@ set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
 install(PROGRAMS "${EREBRUS_SINGBOX_BINARY}" DESTINATION "${CMAKE_INSTALL_PREFIX}"
+  COMPONENT Runtime)
+install(PROGRAMS "${EREBRUS_SEAL_BINARY}" DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
 
 install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
