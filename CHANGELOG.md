@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Post-quantum sealing on macOS.** The Mac app now seals the extra tunnel
+  key for nodes that support it, as Android and iOS do, and shows the PQ
+  label in the node list. Sealing is no longer a build-time setting: every
+  Android, iOS and macOS build seals, and `EREBRUS_PQ_PSK_PLATFORMS` is gone
+  from `.env`. Windows and Linux still connect classically, so a workspace
+  that requires post-quantum sealing still cannot use them.
+
 ## 1.1.1+15 — 2026-12-15
 
 ### Added

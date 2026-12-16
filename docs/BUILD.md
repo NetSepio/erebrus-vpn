@@ -189,13 +189,9 @@ instead of rebuilding.
 
 ### Post-quantum sealing
 
-`EREBRUS_PQ_PSK_PLATFORMS` lists the platforms whose build seals a
-post-quantum preshared key. Releases use `android,ios`. It is read at compile
-time, so a plain `flutter build` leaves sealing off:
-
-- **GitHub `Release` workflow:** set at the top of `release.yml`.
-- **Local release scripts:** set in `.env` (see `.env.example`), which they pass
-  as `--dart-define-from-file=.env`.
+Every Android, iOS and macOS build seals a post-quantum preshared key for
+nodes that support it; there is no switch. Windows and Linux link no Go
+library, so they connect classically.
 
 To check a build, connect to a post-quantum node and open network diagnostics.
 The Quantum row should read `pq_psk`.

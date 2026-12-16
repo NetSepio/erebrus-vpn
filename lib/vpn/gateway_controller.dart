@@ -5,7 +5,7 @@ import 'package:get/get.dart';
 
 import '../auth/wallet_auth_controller.dart';
 import 'credential_cache.dart';
-import 'pq/pq_feature_flags.dart';
+import 'pq/pq_platform_support.dart';
 import 'pq/pq_models.dart';
 import 'pq/pq_services.dart';
 import 'pq/sealed_provisioner.dart';
@@ -133,7 +133,7 @@ class GatewayController extends GetxController {
       seal: PqServices.sealer.seal,
       pskStore: PqServices.psks,
       refreshNode: _fetchNodeAgain,
-      sealingEnabled: () => PqFeatureFlags.sealedPskEnabled,
+      sealingEnabled: () => PqPlatformSupport.canSeal,
       policy: () => PqServices.policy.policy.value,
     );
     vpn.provisioner =

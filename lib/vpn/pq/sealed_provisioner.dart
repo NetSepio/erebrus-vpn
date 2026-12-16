@@ -73,7 +73,7 @@ class SealedPskProvisioner {
   /// recipient. Without it that refusal is final for this connect.
   final Future<VpnNode?> Function(VpnNode node)? refreshNode;
 
-  /// The platform flag (V4).
+  /// Whether this device can seal (`PqPlatformSupport.canSeal`).
   final bool Function() sealingEnabled;
 
   /// The policy in force (cached when stale).

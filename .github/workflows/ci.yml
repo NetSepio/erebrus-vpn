@@ -139,7 +139,7 @@ jobs:
 
       - run: cp .env.example .env
       - run: flutter pub get
-      - run: scripts/ci-annotate.sh flutter build apk --debug --flavor playstore --dart-define=EREBRUS_PQ_PSK_PLATFORMS=android
+      - run: scripts/ci-annotate.sh flutter build apk --debug --flavor playstore
 
   build-apple:
     name: Build ${{ matrix.platform }} (unsigned)
