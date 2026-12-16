@@ -4,6 +4,8 @@ import Libbox
 /// Bridges libbox traffic counters to the shared app group for the Flutter UI.
 final class TunnelStatsMonitor: NSObject, LibboxCommandClientHandlerProtocol, LibboxCommandServerHandlerProtocol {
     private var commandClient: LibboxCommandClient?
+    /// Totals and rates last written to the app group.
+    private var lastWritten: [Int64] = []
 
     private var defaults: UserDefaults? {
         UserDefaults(suiteName: TunnelConstants.appGroup)
@@ -30,10 +32,18 @@ final class TunnelStatsMonitor: NSObject, LibboxCommandClientHandlerProtocol, Li
             try? client.serviceClose()
         }
         commandClient = nil
+        lastWritten = []
     }
 
     func writeStatus(_ message: LibboxStatusMessage?) {
         guard let message, message.trafficAvailable, let defaults else { return }
+        // libbox reports every second. An idle tunnel reports the same totals
+        // and zero rates each time, so those writes are skipped.
+        let values = [
+            message.downlinkTotal, message.uplinkTotal, message.downlink, message.uplink,
+        ]
+        guard values != lastWritten else { return }
+        lastWritten = values
         defaults.set(message.downlinkTotal, forKey: TunnelConstants.StatsKeys.rxBytes)
         defaults.set(message.uplinkTotal, forKey: TunnelConstants.StatsKeys.txBytes)
         defaults.set(message.downlink, forKey: TunnelConstants.StatsKeys.downlinkBps)

@@ -48,6 +48,12 @@ class GatewayController extends GetxController {
 
   /// Online nodes left out only because the policy requires sealing.
   int _hiddenByPolicy = 0;
+
+  /// Nodes the gateway refused with `NODE_DEGRADED`, and until when they are
+  /// left out. The gateway already hides them from its directory; this keeps
+  /// a list fetched before then from offering them again.
+  final _unavailableUntil = <String, DateTime>{};
+  static const unavailableNodeHold = Duration(minutes: 10);
   Worker? _policyWorker;
 
   static const _pqOnlyWarning =
@@ -112,7 +118,24 @@ class GatewayController extends GetxController {
   /// here.
   bool _offered(VpnNode n) =>
       _online(n) &&
+      !_heldUnavailable(n.id) &&
       (!PqServices.policy.policy.value.isRequired || n.offersSealedPsk);
+
+  bool _heldUnavailable(String nodeId) {
+    final until = _unavailableUntil[nodeId];
+    if (until == null) return false;
+    if (DateTime.now().isBefore(until)) return true;
+    _unavailableUntil.remove(nodeId);
+    return false;
+  }
+
+  /// Leaves [nodeId] out of the lists for [unavailableNodeHold] after the
+  /// gateway refused it as degraded (I2). When it was the selected node and
+  /// no tunnel is up, another node is selected with a warning naming it.
+  void markNodeUnavailable(String nodeId) {
+    _unavailableUntil[nodeId] = DateTime.now().add(unavailableNodeHold);
+    if (_haveRegistry) _applyNodes();
+  }
 
   /// The node as the gateway lists it now, from the public directory or the
   /// signed-in user's workspaces; null when neither lists it.
@@ -162,6 +185,9 @@ class GatewayController extends GetxController {
               throw PqBlockedException(PqReason.sealedRequired, e.message);
             }
             if (e.blocksProvisioningFallback) rethrow;
+            // Neither is fixed by an old config: the key needs replacing, or
+            // the node passes no traffic.
+            if (e.isClientNotFound || e.isNodeDegraded) rethrow;
             final cached = await _usableOffline(
               await _bundleCache.read(
                 nodeId: node.id,

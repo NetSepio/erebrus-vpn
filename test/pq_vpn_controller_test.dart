@@ -61,6 +61,8 @@ class _Engine implements SingboxEngine {
     String profileName = 'Erebrus',
     SplitTunnelConfig splitTunnel = const SplitTunnelConfig(),
     bool preserveProxy = false,
+    bool killSwitch = false,
+    bool allowLan = true,
   }) async {
     lastProfile = profileName;
     final config = jsonDecode(configJson) as Map;

@@ -39,9 +39,13 @@ final class SingboxBridge {
           return
         }
         let name = (args["name"] as? String) ?? "Erebrus"
+        let routing = TunnelRouting(
+          includeAllNetworks: (args["includeAllNetworks"] as? Bool) ?? false,
+          excludeLocalNetworks: (args["excludeLocalNetworks"] as? Bool) ?? true
+        )
         Task {
           do {
-            try await TunnelManager.shared.start(config: config, profileName: name)
+            try await TunnelManager.shared.start(config: config, profileName: name, routing: routing)
             self.complete(result, with: nil)
           } catch {
             self.publishStage("error")
@@ -85,9 +89,13 @@ final class SingboxBridge {
         // system packet tunnel, so the routing requirement is satisfied.
         result(true)
       case "setOnDemandEnabled":
-        let enabled = (call.arguments as? [String: Any])?["enabled"] as? Bool ?? false
+        let args = call.arguments as? [String: Any]
+        let enabled = args?["enabled"] as? Bool ?? false
+        let allowBlock = args?["allowBlock"] as? Bool ?? false
         Task {
-          let updated = await TunnelManager.shared.setOnDemandEnabled(enabled)
+          let updated = await TunnelManager.shared.setOnDemandEnabled(
+            enabled, allowBlockProfile: allowBlock
+          )
           self.complete(result, with: updated)
         }
       case "clearConfiguration":

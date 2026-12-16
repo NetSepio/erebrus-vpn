@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io' show Platform, Socket;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 
 import '../platform/platform_capabilities.dart';
@@ -12,6 +13,7 @@ import '../settings/split_tunnel_config.dart';
 import 'gateway_client.dart';
 import 'gateway_controller.dart';
 import 'gateway_errors.dart';
+import 'gateway_http.dart';
 import 'pq/pq_models.dart';
 import 'pq/pq_services.dart';
 import 'egress_ip_probe.dart';
@@ -34,17 +36,21 @@ typedef Provisioner =
 /// observables; the connect flow provisions a client, builds the per-transport
 /// sing-box config (WireGuard as the endpoint), and — for Auto/Stealth — falls
 /// back across transports until one establishes.
-class VpnController extends GetxController {
+class VpnController extends GetxController with WidgetsBindingObserver {
   VpnController({
     Provisioner? provisioner,
     SingboxEngine? engine,
     this.egressProbe,
     this.beforeSessionSave,
+    this.gatewayProbe,
   }) : _provision = provisioner,
        _engine = engine ?? SingboxEngine.instance;
 
   final SingboxEngine _engine;
   final Future<String?> Function()? egressProbe;
+
+  /// Whether the gateway answers; replaces [_gatewayReachable] in tests.
+  final Future<bool> Function()? gatewayProbe;
   Provisioner? _provision;
   int _generation = 0;
   Future<void> _engineQueue = Future<void>.value();
@@ -121,7 +127,10 @@ class VpnController extends GetxController {
                 timeout: const Duration(seconds: 6),
                 installation: installation,
                 proxy: tag != null || PlatformCapabilities.usesDesktopVpnRunner
-                    ? '${SingboxConfigBuilder.localProxyHost}:${SingboxConfigBuilder.localProxyPort}' : null,
+                    ? SingboxConfigBuilder.localProxyAuthority(
+                        systemTunnel: !PlatformCapabilities.usesDesktopVpnRunner,
+                      )
+                    : null,
               ));
       if (installation != _probeInstallation || !await _engine.verifyConnection()) return null;
       if (tag != null && await _engine.activeTunnelKind() != tag) return null;
@@ -287,8 +296,13 @@ class VpnController extends GetxController {
     _blockingWorker = ever<bool>(killSwitchBlocking, (blocking) {
       _stopBlockingMonitor();
       if (blocking) _scheduleBlockingCheck();
+      _onBlockingChanged(blocking);
     });
-    if (killSwitchBlocking.value) _scheduleBlockingCheck();
+    if (killSwitchBlocking.value) {
+      _scheduleBlockingCheck();
+      _onBlockingChanged(true);
+    }
+    WidgetsBinding.instance.addObserver(this);
     _stageSub = _engine.onStage.listen((s) {
       if (s == VpnStage.error || s == VpnStage.disconnected) {
         ++_terminalRevision;
@@ -603,6 +617,8 @@ class VpnController extends GetxController {
   @override
   void onClose() {
     ++_generation;
+    WidgetsBinding.instance.removeObserver(this);
+    _recoveryTimer?.cancel();
     _stageSub?.cancel();
     _statsSub?.cancel();
     _policyWorker?.dispose();
@@ -659,6 +675,12 @@ class VpnController extends GetxController {
       error.value = 'Select a node first';
       return;
     }
+    _lastRequest = (
+      nodeId: target.id,
+      bundle: providedBundle,
+      privateKey: clientPrivateKey,
+    );
+    if (!_recoveringConnect) _resetBlockedRecovery();
     if (!target.canAcceptClients) {
       error.value = '${target.name} is full — pick another node';
       // Refusing a node must never tear down or mislabel a working tunnel.
@@ -724,6 +746,22 @@ class VpnController extends GetxController {
     required String? clientPrivateKey,
     required bool wasProtected,
   }) async {
+    // VPN-02: a running tunnel, or the kill switch's block profile, stays up
+    // while the new node is provisioned and its config built, and is replaced
+    // only at the first start. Nothing leaves outside a tunnel for the
+    // gateway round trip, and a switch that fails before then keeps it.
+    var holding = wasProtected;
+    var holdingBlock = wasProtected && killSwitchBlocking.value;
+    // A tunnel the health monitor found carrying nothing cannot reach the
+    // gateway either; it is set aside before provisioning.
+    final heldDead =
+        wasProtected &&
+        !holdingBlock &&
+        isConnected &&
+        !tunnelHealthy.value &&
+        !tunnelVerifying.value;
+    final heldNode = selectedNode.value;
+    var degraded = false;
     final generation = ++_generation;
     _preserveProxy = true;
     _userDisconnecting = false;
@@ -746,10 +784,14 @@ class VpnController extends GetxController {
     stage.value = VpnStage.connecting;
 
     try {
-      await _engineOperation<void>(
-        generation,
-        () => _engine.stop(preserveProxy: _preserveProxy),
-      );
+      if (!holding) {
+        await _engineOperation<void>(
+          generation,
+          () => _engine.stop(preserveProxy: _preserveProxy),
+        );
+      } else if (heldDead && !PlatformCapabilities.usesDesktopVpnRunner) {
+        holdingBlock = holding = await _setAsideHeldTunnel(generation);
+      }
       if (generation != _generation) return;
       for (var attempt = 0; attempt <= 1; attempt++) {
         try {
@@ -854,7 +896,11 @@ class VpnController extends GetxController {
             if (_cancelRequested) break;
             final t = candidates[i];
             try {
-              if (i > 0) await _ensureTunnelStopped();
+              if (i > 0 || holding) {
+                // The swap: the held tunnel goes only now.
+                holding = holdingBlock = false;
+                await _ensureTunnelStopped();
+              }
               if (generation != _generation) return;
               if (_cancelRequested) break;
               if (!bundle.installsSealedPsk && PqServices.policy.policy.value.isRequired) {
@@ -870,6 +916,7 @@ class VpnController extends GetxController {
                 useSystemTunnel: !PlatformCapabilities.usesDesktopVpnRunner,
                 resolvedHosts: resolvedHosts,
                 allowLan: _allowLan,
+                verboseLogs: _verboseLogs,
               );
               _startingClassical = !bundle.installsSealedPsk;
               _probeInstallation = Object();
@@ -892,6 +939,8 @@ class VpnController extends GetxController {
                     profileName: 'Erebrus · ${target.name}',
                     splitTunnel: _splitTunnelConfig(),
                     preserveProxy: _preserveProxy,
+                    killSwitch: _killSwitchEnabled,
+                    allowLan: _allowLan,
                   ),
                 ),
               );
@@ -1041,9 +1090,21 @@ class VpnController extends GetxController {
             await _finishCancelled();
             return;
           }
-          if (attempt == 0 && _looksLikeMissingServerConfig(e)) {
+          if (holding &&
+              _gatewayUnreachable(e) &&
+              !PlatformCapabilities.usesDesktopVpnRunner &&
+              !(holdingBlock && _blockPassesGateway)) {
+            // The gateway could not be reached through the tunnel that is
+            // up. Set it aside and provision once more.
+            debugPrint('[VPN] gateway unreachable through the running tunnel');
+            holdingBlock = holding = await _setAsideHeldTunnel(generation);
+            if (generation != _generation) return;
+            attempt--;
+            continue;
+          }
+          if (attempt == 0 && providedBundle == null && e.isClientNotFound) {
             debugPrint(
-              '[VPN] server config missing for current WG key — rotating and retrying once',
+              '[VPN] gateway has no client for the current WG key — rotating and retrying once',
             );
             await _rotateWgKeys();
             continue;
@@ -1052,6 +1113,7 @@ class VpnController extends GetxController {
           activeTransport.value = null;
           error.value = friendlyGatewayError(e, nodeName: target.name);
           stage.value = VpnStage.error;
+          degraded = e.isNodeDegraded;
           break;
         } catch (e) {
           if (generation != _generation) return;
@@ -1090,6 +1152,16 @@ class VpnController extends GetxController {
       }
       if (generation == _generation &&
           stage.value == VpnStage.error &&
+          holding &&
+          !_cancelRequested) {
+        // Failed before the swap: what was running still is.
+        await _keepHeldTunnel(
+          generation,
+          blocking: holdingBlock,
+          node: heldNode,
+        );
+      } else if (generation == _generation &&
+          stage.value == VpnStage.error &&
           !wasProtected) {
         // Nothing was protected before this attempt: release the tunnel and
         // any system proxy instead of falling back to the kill switch.
@@ -1108,6 +1180,7 @@ class VpnController extends GetxController {
           _killSwitchEnabled) {
         await _engageKillSwitch();
       }
+      if (degraded) _offerAnotherNode(target);
     }
   }
 
@@ -1127,6 +1200,7 @@ class VpnController extends GetxController {
 
   Future<void> disconnect() async {
     final generation = ++_generation;
+    _resetBlockedRecovery();
     _userDisconnecting = true;
     _startingClassical = false;
     _sealedProbeTag = null;
@@ -1208,12 +1282,48 @@ class VpnController extends GetxController {
 
   void _startHealthMonitor() {
     _egressFailures = 0;
-    _scheduleHealthCheck(const Duration(seconds: 45));
+    _healthRxMark = null;
+    _scheduleHealthCheck(_healthInterval);
+  }
+
+  /// VPN-04: the probe calls third-party IP-echo services, so it runs less
+  /// often in the background, where on Android the app keeps running.
+  Duration get _healthInterval => _inBackground
+      ? const Duration(minutes: 5)
+      : const Duration(seconds: 45);
+
+  bool _inBackground = false;
+
+  /// Received bytes at the last health check, or null before the first.
+  int? _healthRxMark;
+
+  /// Received traffic since the last check that proves the tunnel carries
+  /// data, so the probe is skipped. Well above what a probe itself receives.
+  static const healthRxProof = 32 * 1024;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final background =
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached;
+    if (background == _inBackground) return;
+    _inBackground = background;
+    if (background) return;
+    // Back in front: checks return to the foreground pace.
+    if (_healthTimer != null && _egressFailures == 0) {
+      _scheduleHealthCheck(_healthInterval);
+    }
+    if (_recoveryTimer?.isActive == true) {
+      _recoveryDelay = blockedRetryFirst;
+      _scheduleBlockedRecovery();
+    }
   }
 
   void _stopHealthMonitor() {
     _healthTimer?.cancel();
     _healthTimer = null;
+    _healthRxMark = null;
     _egressFailures = 0;
     tunnelHealthy.value = false;
     tunnelVerifying.value = false;
@@ -1227,12 +1337,28 @@ class VpnController extends GetxController {
           killSwitchEngaging.value) {
         return;
       }
+      // Traffic received since the last check shows the tunnel works, so
+      // no probe is needed. A tunnel not yet proven, or already failing a
+      // probe, is always probed.
+      final rx = stats.value.rxBytes;
+      final mark = _healthRxMark;
+      _healthRxMark = rx;
+      if (mark != null &&
+          rx - mark >= healthRxProof &&
+          tunnelHealthy.value &&
+          _egressFailures == 0 &&
+          !_sealedPskAwaitingProbe) {
+        _scheduleHealthCheck(_healthInterval);
+        return;
+      }
       final generation = _generation;
       final ip = await _fetchEgress();
       if (!isConnected || generation != _generation) return;
       _recordEgressResult(ip);
       // Re-check quickly while degraded so recovery/confirmation is prompt.
-      _scheduleHealthCheck(Duration(seconds: _egressFailures > 0 ? 10 : 45));
+      _scheduleHealthCheck(
+        _egressFailures > 0 ? const Duration(seconds: 10) : _healthInterval,
+      );
     });
   }
 
@@ -1433,6 +1559,11 @@ class VpnController extends GetxController {
       !Get.isRegistered<AppSettingsController>() ||
       Get.find<AppSettingsController>().allowLan.value;
 
+  /// "Detailed tunnel logs" (off by default); read at each connect.
+  bool get _verboseLogs =>
+      Get.isRegistered<AppSettingsController>() &&
+      Get.find<AppSettingsController>().verboseTunnelLogs.value;
+
   SplitTunnelConfig _splitTunnelConfig() {
     if (!Get.isRegistered<AppSettingsController>()) {
       return const SplitTunnelConfig();
@@ -1513,63 +1644,10 @@ class VpnController extends GetxController {
     egressIpLoading.value = false;
     error.value = blockingMessage;
     try {
-      await _engineOperation<void>(
-        generation,
-        () => _engine.stop(preserveProxy: true),
-      );
+      final verified = await _startBlockProfile(generation);
       if (generation != _generation) return;
-      final config = SingboxConfigBuilder.killSwitchBlockConfig(
-        allowLan: _allowLan,
-      );
-      await _engineOperation<void>(
-        generation,
-        () => _engine.start(
-          jsonEncode(config),
-          profileName: 'Erebrus · Kill switch',
-          splitTunnel: _splitTunnelConfig(),
-          preserveProxy: true,
-        ),
-      );
-      if (generation != _generation) return;
-      final terminalRevision = _terminalRevision;
-      final deadline = DateTime.now().add(const Duration(seconds: 8));
-      var verified = false;
-      do {
-        verified = await _engine.verifyBlocking();
-        if (generation != _generation) return;
-        if (verified) break;
-        final current = await _engine.stage();
-        if (generation != _generation) return;
-        if (current == VpnStage.error ||
-            current == VpnStage.connected ||
-            (PlatformCapabilities.usesDesktopVpnRunner &&
-                current != VpnStage.connecting)) {
-          break;
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      } while (DateTime.now().isBefore(deadline));
-      if (!verified ||
-          !_engine.isBlocking ||
-          terminalRevision != _terminalRevision) {
-        throw StateError('Blocking not verified');
-      }
-      killSwitchBlocking.value = true;
-      killSwitchEngaging.value = false;
-      error.value = blockingMessage;
-      final node = selectedNode.value;
-      if (node != null) {
-        await _engineOperation<void>(generation, () async {
-          await beforeSessionSave?.call();
-          if (generation != _generation) return;
-          await VpnSessionStore.save(
-            node: node,
-            transport: _confirmedTransport ?? Transport.wireguard,
-            mode: mode.value,
-            profileName: 'Erebrus · Kill switch',
-            killSwitchActive: true,
-          );
-        });
-      }
+      if (!verified) throw StateError('Blocking not verified');
+      await _markBlocking(generation);
       if (generation != _generation || !killSwitchBlocking.value) return;
       debugPrint(
         '[VPN] kill switch engaged — replaced tunnel with block config',
@@ -1596,6 +1674,270 @@ class VpnController extends GetxController {
     }
   }
 
+  // ── Recovery while blocked (VPN-04) ───────────────────────────────────
+  // The kill switch engages after two missed egress probes. Without a retry,
+  // a short outage (a lift, a tunnel) left the device blocked until the user
+  // came back. While blocked, the gateway is checked with backoff, and the
+  // connect is retried once it answers.
+
+  /// First wait before checking the gateway; it doubles up to
+  /// [blockedRetryMax].
+  @visibleForTesting
+  Duration blockedRetryFirst = const Duration(seconds: 15);
+  static const blockedRetryMax = Duration(minutes: 5);
+
+  /// Connect attempts per blocked spell. A node that keeps failing must not
+  /// swap tunnels forever; the user's next connect starts a new count.
+  static const blockedRetryConnects = 3;
+
+  Timer? _recoveryTimer;
+  late Duration _recoveryDelay = blockedRetryFirst;
+  int _recoveryConnects = 0;
+  bool _recoveringConnect = false;
+  ({String nodeId, CredentialBundle? bundle, String? privateKey})?
+  _lastRequest;
+
+  void _resetBlockedRecovery() {
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
+    _recoveryDelay = blockedRetryFirst;
+    _recoveryConnects = 0;
+  }
+
+  void _onBlockingChanged(bool blocking) {
+    // A retry's own connect clears and sets the flag; the retry loop
+    // continues itself.
+    if (_recoveringConnect) return;
+    if (blocking) {
+      // A new blocked spell.
+      _resetBlockedRecovery();
+      _scheduleBlockedRecovery();
+    } else {
+      _recoveryTimer?.cancel();
+      _recoveryTimer = null;
+    }
+  }
+
+  bool get _mayRecover =>
+      killSwitchBlocking.value &&
+      !killSwitchEngaging.value &&
+      !_connectInProgress &&
+      !_userDisconnecting &&
+      _killSwitchEnabled &&
+      selectedNode.value != null;
+
+  void _scheduleBlockedRecovery() {
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
+    if (_recoveryConnects >= blockedRetryConnects) return;
+    final delay = _recoveryDelay;
+    _recoveryTimer = Timer(delay, () async {
+      _recoveryTimer = null;
+      if (!_mayRecover) return;
+      _recoveryDelay = delay * 2 > blockedRetryMax
+          ? blockedRetryMax
+          : delay * 2;
+      // A block profile adopted from an earlier launch may not let the
+      // gateway through; the connect itself replaces it with one that does.
+      final checkable =
+          PlatformCapabilities.usesDesktopVpnRunner || _blockPassesGateway;
+      final reachable =
+          !checkable ||
+          await (gatewayProbe?.call() ?? _gatewayReachable()).catchError(
+            (Object _) => false,
+          );
+      if (!_mayRecover) return;
+      if (!reachable) {
+        _scheduleBlockedRecovery();
+        return;
+      }
+      _recoveryConnects++;
+      debugPrint(
+        '[VPN] gateway reachable while blocked — reconnecting '
+        '($_recoveryConnects/$blockedRetryConnects)',
+      );
+      final node = selectedNode.value!;
+      final last = _lastRequest;
+      final reuse = last != null && last.nodeId == node.id;
+      _recoveringConnect = true;
+      try {
+        await connect(
+          node: node,
+          providedBundle: reuse ? last.bundle : null,
+          clientPrivateKey: reuse ? last.privateKey : null,
+        );
+      } finally {
+        _recoveringConnect = false;
+      }
+      if (killSwitchBlocking.value) _scheduleBlockedRecovery();
+    });
+  }
+
+  /// Whether the gateway answers HTTP at all. Through the block profile
+  /// this goes out by its gateway exception.
+  Future<bool> _gatewayReachable() async {
+    final gateway = _gatewayUri;
+    if (gateway == null) return false;
+    final client = GatewayHttp.createClient()
+      ..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final request = await client
+          .headUrl(gateway.replace(path: '/'))
+          .timeout(const Duration(seconds: 8));
+      final response = await request.close().timeout(
+        const Duration(seconds: 8),
+      );
+      await response.drain<void>();
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// No answer from the gateway at all: a transport failure, not a refusal.
+  static bool _gatewayUnreachable(GatewayException e) =>
+      e.statusCode == null && e.code == null && !e.blocksProvisioningFallback;
+
+  /// Takes down the held tunnel before provisioning, because the gateway
+  /// could not be reached through it. With the kill switch on, the block
+  /// profile replaces it and lets only the gateway through, so nothing else
+  /// leaves outside a tunnel meanwhile. Returns whether the block profile is
+  /// up; otherwise nothing is.
+  Future<bool> _setAsideHeldTunnel(int generation) async {
+    if (_killSwitchEnabled) {
+      if (await _startBlockProfile(generation)) return true;
+      if (generation != _generation) return false;
+      debugPrint('[VPN] block profile not verified — provisioning without it');
+    }
+    await _engineOperation<void>(
+      generation,
+      () => _engine.stop(preserveProxy: _preserveProxy),
+    );
+    return false;
+  }
+
+  /// A switch failed before the swap, so the tunnel or block profile that ran
+  /// before it still does. Adopts it again, keeping the failure's reason.
+  Future<void> _keepHeldTunnel(
+    int generation, {
+    required bool blocking,
+    required VpnNode? node,
+  }) async {
+    final reason = error.value;
+    _pendingDropGeneration = null;
+    if (blocking) {
+      await _markBlocking(generation);
+      if (generation != _generation) return;
+      if (reason != null && reason.isNotEmpty) {
+        error.value = '$reason. ${error.value}';
+      }
+      return;
+    }
+    // The saved session names the node; this covers a tunnel without one.
+    if (node != null) selectedNode.value = node;
+    await syncWithNative();
+    if (generation != _generation) return;
+    if (!isConnected && !killSwitchBlocking.value) {
+      // It went down while the new node was provisioned: the drop the stage
+      // listener left alone during the connect.
+      stage.value = VpnStage.error;
+      error.value = reason;
+      if (_killSwitchEnabled) await _engageKillSwitch();
+      return;
+    }
+    final kept = selectedNode.value;
+    if (isConnected && kept != null && reason != null && reason.isNotEmpty) {
+      error.value = '$reason. Still connected to ${kept.name}.';
+    }
+  }
+
+  /// The gateway's address. The mobile block profile lets it through, so
+  /// the app can provision a node while everything else is blocked.
+  Uri? get _gatewayUri {
+    if (!Get.isRegistered<GatewayController>()) return null;
+    final uri = Uri.tryParse(Get.find<GatewayController>().client.baseUrl);
+    return uri == null || uri.host.isEmpty ? null : uri;
+  }
+
+  /// Set once this process started the block profile, so it lets the
+  /// gateway through. One adopted from an earlier launch may predate that.
+  bool _blockPassesGateway = false;
+
+  /// Replaces whatever runs with the kill-switch block profile and waits
+  /// until blocking is verified. False when it is not, or when [generation]
+  /// moved on.
+  Future<bool> _startBlockProfile(int generation) async {
+    await _engineOperation<void>(
+      generation,
+      () => _engine.stop(preserveProxy: true),
+    );
+    if (generation != _generation) return false;
+    final gateway = _gatewayUri;
+    final config = SingboxConfigBuilder.killSwitchBlockConfig(
+      allowLan: _allowLan,
+      gatewayHost: gateway?.host,
+      gatewayPort: gateway?.port ?? 443,
+    );
+    await _engineOperation<void>(
+      generation,
+      () => _engine.start(
+        jsonEncode(config),
+        profileName: 'Erebrus · Kill switch',
+        splitTunnel: _splitTunnelConfig(),
+        preserveProxy: true,
+        killSwitch: true,
+        allowLan: _allowLan,
+      ),
+    );
+    if (generation != _generation) return false;
+    final terminalRevision = _terminalRevision;
+    final deadline = DateTime.now().add(const Duration(seconds: 8));
+    var verified = false;
+    do {
+      verified = await _engine.verifyBlocking();
+      if (generation != _generation) return false;
+      if (verified) break;
+      final current = await _engine.stage();
+      if (generation != _generation) return false;
+      if (current == VpnStage.error ||
+          current == VpnStage.connected ||
+          (PlatformCapabilities.usesDesktopVpnRunner &&
+              current != VpnStage.connecting)) {
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    } while (DateTime.now().isBefore(deadline));
+    final blocking =
+        verified &&
+        _engine.isBlocking &&
+        terminalRevision == _terminalRevision;
+    if (blocking) _blockPassesGateway = true;
+    return blocking;
+  }
+
+  /// Reports the verified block profile as the active kill switch and saves
+  /// the session, so a relaunch adopts it as blocking.
+  Future<void> _markBlocking(int generation) async {
+    killSwitchBlocking.value = true;
+    killSwitchEngaging.value = false;
+    error.value = blockingMessage;
+    final node = selectedNode.value;
+    if (node == null) return;
+    await _engineOperation<void>(generation, () async {
+      await beforeSessionSave?.call();
+      if (generation != _generation) return;
+      await VpnSessionStore.save(
+        node: node,
+        transport: _confirmedTransport ?? Transport.wireguard,
+        mode: mode.value,
+        profileName: 'Erebrus · Kill switch',
+        killSwitchActive: true,
+      );
+    });
+  }
+
   Future<void> toggle() => isConnected ? disconnect() : connect();
 
   /// Waits until the local sing-box mixed inbound accepts TCP (egress probe target).
@@ -1605,7 +1947,9 @@ class VpnController extends GetxController {
   }) async {
     if (egressProbe != null) return true;
     final host = SingboxConfigBuilder.localProxyHost;
-    final port = SingboxConfigBuilder.localProxyPort;
+    final port = SingboxConfigBuilder.localProxyListenPort(
+      systemTunnel: !PlatformCapabilities.usesDesktopVpnRunner,
+    );
     for (var i = 0; i < attempts; i++) {
       if (_cancelRequested) return false;
       try {
@@ -1768,23 +2112,11 @@ class VpnController extends GetxController {
     } catch (_) {}
   }
 
-  /// If the gateway no longer recognizes the current WG public key, retry once
-  /// with a freshly generated key pair.
-  bool _looksLikeMissingServerConfig(GatewayException e) {
-    final lower = e.message.toLowerCase();
-    if (lower.contains('node not found')) return false;
-    final missingHints = [
-      'not found',
-      'notfound',
-      'no such client',
-      'client not found',
-      'config not found',
-      'invalid public key',
-      'public key not found',
-      'missing client',
-      'unknown client',
-    ];
-    return missingHints.any(lower.contains);
+  /// The gateway refused [node] as degraded (I2): it stops being offered for
+  /// a while, and another node is selected unless a tunnel is still up.
+  void _offerAnotherNode(VpnNode node) {
+    if (!Get.isRegistered<GatewayController>()) return;
+    Get.find<GatewayController>().markNodeUnavailable(node.id);
   }
 
   Future<void> _rotateWgKeys() async {

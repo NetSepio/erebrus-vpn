@@ -33,6 +33,33 @@ object SingboxBridge {
     @Volatile var splitTunnelPackages: List<String> = emptyList()
         private set
 
+    private var startRequests = 0L
+    private var pendingConfig: Pair<Long, String>? = null
+
+    /**
+     * Hands a tunnel config to [ErebrusVpnService] inside this process. Intent
+     * extras would carry its private key and PSK through the system process.
+     * Only the latest request is kept: the service skips any older start.
+     */
+    @Synchronized
+    fun putPendingConfig(config: String): Long {
+        startRequests += 1
+        pendingConfig = startRequests to config
+        return startRequests
+    }
+
+    /** The config for [request], once; null when it was replaced or taken. */
+    @Synchronized
+    fun takePendingConfig(request: Long): String? {
+        val pending = pendingConfig ?: return null
+        if (pending.first != request) return null
+        pendingConfig = null
+        return pending.second
+    }
+
+    @Synchronized
+    fun hasNewerStart(request: Long): Boolean = startRequests > request
+
     fun setSplitTunnel(enabled: Boolean, mode: String?, packages: List<String>?) {
         splitTunnelEnabled = enabled
         splitTunnelMode = if (mode == "include") "include" else "exclude"

@@ -262,9 +262,7 @@ class _SettingsViewState extends State<SettingsView> {
                   icon: Icons.lock_outline,
                   title: 'Kill switch',
                   subtitleMaxLines: null,
-                  subtitle: PlatformCapabilities.usesDesktopVpnRunner
-                      ? 'Block proxy traffic if the VPN drops unexpectedly. Only traffic using the system proxy is covered; apps that bypass it are not blocked.'
-                      : 'Block tunnel traffic if the VPN drops unexpectedly',
+                  subtitle: killSwitchSubtitle(),
                   trailing: Obx(
                     () => EreToggle(
                       value: settings.killSwitchEnabled.value,
@@ -300,6 +298,20 @@ class _SettingsViewState extends State<SettingsView> {
                         await settings.setAllowLan(v);
                         _notifyReconnectForLan();
                       },
+                    ),
+                  ),
+                ),
+                _RowDivider(),
+                _GroupRow(
+                  icon: Icons.receipt_long_outlined,
+                  title: 'Detailed tunnel logs',
+                  subtitleMaxLines: null,
+                  subtitle:
+                      "For troubleshooting only. Writes every site you connect to into this device's system log. Applies on the next connect.",
+                  trailing: Obx(
+                    () => EreToggle(
+                      value: settings.verboseTunnelLogs.value,
+                      onChanged: settings.setVerboseTunnelLogs,
                     ),
                   ),
                 ),
@@ -1690,4 +1702,15 @@ class _EmailRow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// What the kill switch covers on this platform (VPN-03).
+String killSwitchSubtitle() {
+  if (PlatformCapabilities.usesDesktopVpnRunner) {
+    return 'Block proxy traffic if the VPN drops unexpectedly. Only traffic using the system proxy is covered; apps that bypass it are not blocked.';
+  }
+  if (PlatformCapabilities.isIOS || PlatformCapabilities.isMacOS) {
+    return 'Block all traffic if the VPN drops unexpectedly. The system keeps blocking even if Erebrus is closed, until you reconnect or disconnect. Erebrus can still reach its own server to reconnect you. Applies on the next connect.';
+  }
+  return "Block all traffic if the VPN drops unexpectedly, while Erebrus is running. If Android closes Erebrus, traffic is not blocked. Erebrus can still reach its own server to reconnect you. Android's Always-on VPN isn't supported yet.";
 }

@@ -137,7 +137,8 @@ void main() {
     );
     final inbounds = cfg['inbounds'] as List;
     expect(inbounds.any((i) => (i as Map)['type'] == 'mixed'), isTrue);
-    expect((cfg['experimental'] as Map)['clash_api'], isNotNull);
+    // VPN-11: the system tunnel opens no Clash API port.
+    expect(cfg.containsKey('experimental'), isFalse);
     expect(
       (cfg['endpoints'] as List).first['peers'][0]['public_key'],
       '6RfVDGZnJs4BJSzRk+iR8Ta1ftSMSnEC5fGwSbw7RkM=',

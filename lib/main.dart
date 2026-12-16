@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -19,12 +20,19 @@ import 'view/auth/reown_host.dart';
 import 'view/root_view.dart';
 import 'view/browser/browser_controller.dart';
 import 'vpn/gateway_controller.dart';
+import 'vpn/local_proxy_access.dart';
 import 'vpn/pq/pq_services.dart';
 import 'vpn/vpn_controller.dart';
 
 Future<void> main() async {
+  // Release builds log nothing through debugPrint: its lines (egress IPs,
+  // resolved server addresses, node names) end up in the system log.
+  if (kReleaseMode) debugPrint = (String? message, {int? wrapWidth}) {};
   WidgetsFlutterBinding.ensureInitialized();
   await RuntimeConfig.load();
+  // The tunnel's loopback proxy port and credentials, kept across launches so
+  // a tunnel that outlived the app stays reachable to its egress check.
+  await LocalProxyAccess.load();
   // The cached workspace quantum policy is in force from the first frame;
   // the gateway refreshes it before every provisioning.
   await PqServices.policy.load();

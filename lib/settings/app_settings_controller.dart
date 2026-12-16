@@ -6,6 +6,7 @@ import '../platform/platform_capabilities.dart';
 import '../vpn/vpn_controller.dart';
 import '../vpn/vpn_models.dart';
 import '../vpn/singbox_engine.dart';
+import '../vpn/vpn_session_store.dart';
 import 'split_tunnel_config.dart';
 
 /// Persisted user preferences (protocol default, kill switch, diagnostics).
@@ -18,6 +19,7 @@ class AppSettingsController extends GetxController {
   static const _kDnsResolver = 'settings.dns_resolver';
   static const _kBrowserDarkPages = 'settings.browser_dark_pages';
   static const _kAllowLan = 'settings.allow_lan';
+  static const _kVerboseTunnelLogs = 'settings.verbose_tunnel_logs';
   static const _kSplitTunnelEnabled = 'settings.split_tunnel_enabled';
   static const _kSplitTunnelMode = 'settings.split_tunnel_mode';
   static const _kSplitTunnelInclude = 'settings.split_tunnel_include';
@@ -36,6 +38,11 @@ class AppSettingsController extends GetxController {
   /// tunnel so apps can reach devices on the same Wi-Fi. Off is a strict full
   /// tunnel. Takes effect on the next connect.
   final allowLan = true.obs;
+
+  /// "Detailed tunnel logs": sing-box logs every connection's destination to
+  /// the system log. Off by default; for troubleshooting only. Takes effect on
+  /// the next connect.
+  final verboseTunnelLogs = false.obs;
 
   /// Render light-only web pages dark in the in-app browser (pages with a
   /// native dark theme get it via `prefers-color-scheme` either way).
@@ -65,6 +72,7 @@ class AppSettingsController extends GetxController {
     onboardingSeen.value = prefs.getBool(_kOnboardingSeen) ?? false;
     splitTunnelEnabled.value = prefs.getBool(_kSplitTunnelEnabled) ?? false;
     allowLan.value = prefs.getBool(_kAllowLan) ?? true;
+    verboseTunnelLogs.value = prefs.getBool(_kVerboseTunnelLogs) ?? false;
     browserDarkPages.value = prefs.getBool(_kBrowserDarkPages) ?? true;
     splitTunnelMode.value = SplitTunnelMode.fromName(
       prefs.getString(_kSplitTunnelMode),
@@ -81,7 +89,7 @@ class AppSettingsController extends GetxController {
       Get.find<VpnController>().setMode(defaultProtocol.value);
     }
     if (PlatformCapabilities.supportsOnDemand && autoConnectOnLaunch.value) {
-      await SingboxEngine.instance.setOnDemandEnabled(true);
+      await _armOnDemand();
     }
     debugPrint(
       '[Settings] loaded default=${defaultProtocol.value.label} killSwitch=${killSwitchEnabled.value}',
@@ -109,7 +117,33 @@ class AppSettingsController extends GetxController {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kAutoConnect, value);
     if (PlatformCapabilities.supportsOnDemand) {
-      await SingboxEngine.instance.setOnDemandEnabled(value);
+      if (value) {
+        await _armOnDemand();
+      } else {
+        await SingboxEngine.instance.setOnDemandEnabled(false);
+      }
+    }
+  }
+
+  /// Turns On Demand on for the saved profile. When that is the kill-switch
+  /// block profile, it is armed only while a kill-switch session is active:
+  /// after a user disconnect the block profile stays saved, and On Demand
+  /// would block the device again at the next network change.
+  Future<void> _armOnDemand() async {
+    await SingboxEngine.instance.setOnDemandEnabled(
+      true,
+      allowBlockProfile: await killSwitchSessionActive(),
+    );
+  }
+
+  /// True while the kill switch holds the device blocked: the persisted
+  /// session says so. A disconnect clears that session.
+  @visibleForTesting
+  static Future<bool> killSwitchSessionActive() async {
+    try {
+      return (await VpnSessionStore.load())?.killSwitchActive == true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -129,6 +163,12 @@ class AppSettingsController extends GetxController {
     allowLan.value = value;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kAllowLan, value);
+  }
+
+  Future<void> setVerboseTunnelLogs(bool value) async {
+    verboseTunnelLogs.value = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kVerboseTunnelLogs, value);
   }
 
   Future<void> setSplitTunnelMode(SplitTunnelMode mode) async {

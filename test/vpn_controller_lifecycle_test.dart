@@ -71,6 +71,8 @@ class LifecycleEngine implements SingboxEngine {
     String profileName = 'Erebrus',
     SplitTunnelConfig splitTunnel = const SplitTunnelConfig(),
     bool preserveProxy = false,
+    bool killSwitch = false,
+    bool allowLan = true,
   }) async {
     if (stopBeforeStart) await stop(preserveProxy: preserveProxy);
     starts++;
