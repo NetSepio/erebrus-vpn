@@ -33,8 +33,7 @@ fi
 
 FLAVOR="${1:-all}"
 
-# Compile-time settings, EREBRUS_PQ_PSK_PLATFORMS included, come from .env as in
-# build-all-release.sh. Without them the build never seals a PSK.
+# Compile-time settings come from .env as in build-all-release.sh.
 if [[ ! -f .env ]]; then
   echo "Missing .env. Copy .env.example to .env and fill it in." >&2
   exit 1

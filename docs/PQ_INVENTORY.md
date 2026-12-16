@@ -23,12 +23,13 @@ Step 0 of `docs/PQ_PLAN.md`, taken on branch `feat/pq-ready` from `main` at
   (`ios/Runner/TunnelManager.swift`).
 - **Windows and Linux**: the sing-box CLI is fetched as a binary
   (`scripts/fetch-singbox-cli.sh`) and driven by
-  `lib/vpn/singbox_desktop_runner.dart`. No Go library is linked into the app.
+  `lib/vpn/singbox_desktop_runner.dart`. No Go library is linked into the app;
+  the bridge ships as the `erebrus-seal` helper beside sing-box (see V1).
 
 Consequence for V1: the bridge goes into libbox on Android, into a separate
 small `Erebruspq.xcframework` linked into Runner on iOS and macOS (Runner, not
-the extension, builds the registration request), and is **not available on
-Windows or Linux** without new native work.
+the extension, builds the registration request), and into the separate
+`erebrus-seal` helper process on Windows and Linux.
 
 ### 2. WireGuard keypair and registration request
 
@@ -93,10 +94,10 @@ to extend. Per V3 nothing was added; see "Decisions needed".
 
 | Work order | Change |
 |---|---|
-| V1 | `native/erebruspq` Go package: `SealPSK`, `VerifyRecipient`, plus Drop's D1 file functions (`GenerateIdentity`, `EncryptFile`, `DecryptFile`, `Fingerprint`, `IsSealed`) on age v1.3.2. `DecryptFile` stages plaintext in a private directory the caller passes. Rebuild the bridge binaries to pick up that signature. Bound into `libbox.aar` on Android (`io.nekohasekai.libbox.erebruspq.Erebruspq`), and into `Erebruspq.xcframework` for Runner on iOS and macOS. |
+| V1 | `native/erebruspq` Go package: `SealPSK`, `VerifyRecipient`, plus Drop's D1 file functions (`GenerateIdentity`, `EncryptFile`, `DecryptFile`, `Fingerprint`, `IsSealed`) on age v1.3.2. `DecryptFile` stages plaintext in a private directory the caller passes. Rebuild the bridge binaries to pick up that signature. Bound into `libbox.aar` on Android (`io.nekohasekai.libbox.erebruspq.Erebruspq`), into `Erebruspq.xcframework` for Runner on iOS and macOS, and as the `erebrus-seal` helper (`native/erebruspq/cmd/erebrus-seal`) on Windows and Linux. The helper is pure Go (`CGO_ENABLED=0`), reads one JSON request of public values on stdin and returns the PSK and sealed value on stdout; `DesktopPskSealer` (`lib/vpn/pq/desktop_psk_sealer.dart`) runs it. CMake builds it with Go and installs it beside the executable (`scripts/erebrus-seal-runtime.cmake`). |
 | V2 | `SealedPskProvisioner` (`lib/vpn/pq/sealed_provisioner.dart`) seals for PQ-capable nodes, sends `wg_psk_sealed` only, installs the PSK into the sing-box peer (`pre_shared_key`) only when the bundle says `psk_mode: sealed`, and keeps it in `PskStore` (Keychain "this device only" / the excluded Android store, no desktop fallback). |
 | V3 | `VpnController.pqLabel` (`pq_psk` / `classical` / `blocked`), `required` blocking with `PQ_UNAVAILABLE` or `SEALED_REQUIRED`, policy cache with `POLICY_STALE`, a "Quantum" row in network diagnostics. The label comes from live tunnel state: a session resumed at launch is `pq_psk` only after an egress probe through it, and under `required` a tunnel that is up but not proven is `blocked`. A profile without `quantum_policy` keeps the cached policy and marks it stale. |
-| V4 | `EREBRUS_PQ_PSK_PLATFORMS` dart-define, empty by default, so every platform is off. Releases from 1.1.0 set `android,ios`, in `release.yml` and the local `.env`. Windows and Linux stay off whatever the list says. |
+| V4 | No switch: `PqPlatformSupport.canSeal` (`lib/vpn/pq/pq_platform_support.dart`) is true on every platform: Android, iOS, macOS, Windows and Linux. 1.1.0 and 1.1.1 sealed on Android and iOS only, behind a build-time platform list that has since been removed. |
 
 ## Plan review
 
@@ -127,9 +128,11 @@ to extend. Per V3 nothing was added; see "Decisions needed".
 
 ## Decisions needed
 
-1. **Windows and Linux.** No Go in those builds. Options: a c-shared
-   `erebruspq` library loaded through FFI, or move those platforms to libbox.
-   Until then they stay `classical`.
+1. **Windows and Linux.** Decided: a separate `erebrus-seal` helper process
+   rather than a c-shared library through FFI. It needs no C toolchain,
+   cross-builds from any host, and follows the sing-box CLI the app already
+   runs. The PSK crosses one pipe to the app, as it crosses the platform
+   channel elsewhere.
 2. **VPN state for AI and Drop.** They are separate apps, so "existing in-app
    state" does not exist. Options: an OS-level signal (a local socket or
    app-group file the VPN writes), or declare remote AI and Drop `required`

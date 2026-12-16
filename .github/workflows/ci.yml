@@ -57,6 +57,12 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
+      # test/pq_desktop_sealer_test.dart builds the erebrus-seal helper.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: native/erebruspq/go.sum
+
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
@@ -81,6 +87,8 @@ jobs:
       - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
       - run: go test -race ./...
+      # The Windows and Linux apps bundle this helper as their seal bridge.
+      - run: ../../scripts/build-erebrus-seal.sh all
 
   # A debug APK, signed with the runner's debug key: the store keys are
   # release-only secrets. It compiles the Kotlin side, the VpnService and the
@@ -139,7 +147,7 @@ jobs:
 
       - run: cp .env.example .env
       - run: flutter pub get
-      - run: scripts/ci-annotate.sh flutter build apk --debug --flavor playstore --dart-define=EREBRUS_PQ_PSK_PLATFORMS=android
+      - run: scripts/ci-annotate.sh flutter build apk --debug --flavor playstore
 
   build-apple:
     name: Build ${{ matrix.platform }} (unsigned)

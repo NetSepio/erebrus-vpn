@@ -71,3 +71,4 @@ android/release-keys/
 /macos/Frameworks/*.stamp
 /windows/native/libbox/
 /linux/native/libbox/
+/bin/erebrus-seal/

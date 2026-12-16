@@ -445,6 +445,7 @@ build_windows() {
   local src_cli="${ROOT_DIR}/bin/sing-box/windows-amd64/sing-box.exe"
   [[ -f "${src_cli}" ]] || ./scripts/fetch-singbox-cli.sh windows
   install -m 755 "${src_cli}" "${runner_dir}/sing-box.exe"
+  [[ -f "${runner_dir}/erebrus-seal.exe" ]] || die "erebrus-seal.exe missing from ${runner_dir} — install Go 1.25+ and rebuild"
 
   local dest
   dest="$(artifact_path windows zip)"
@@ -472,6 +473,7 @@ build_ubuntu_native() {
   local src_cli="${ROOT_DIR}/bin/sing-box/linux-amd64/sing-box"
   [[ -f "${src_cli}" ]] || ./scripts/fetch-singbox-cli.sh linux
   install -m 755 "${src_cli}" "${bundle}/sing-box"
+  [[ -x "${bundle}/erebrus-seal" ]] || die "erebrus-seal missing from ${bundle} — install Go 1.25+ and rebuild"
 
   local dest
   dest="$(artifact_path ubuntu tar.gz)"
@@ -486,6 +488,8 @@ build_ubuntu_docker() {
 
   # Ensure CLI binary is on the host so the container can embed it.
   [[ -f bin/sing-box/linux-amd64/sing-box ]] || ./scripts/fetch-singbox-cli.sh linux
+  # The image has no Go: build the seal helper here; CMake picks it up.
+  ./scripts/build-erebrus-seal.sh linux
 
   # Use a stable Flutter Linux image; install GTK build deps inside.
   local image="${EREBRUS_LINUX_DOCKER_IMAGE:-ghcr.io/cirruslabs/flutter:stable}"
@@ -511,6 +515,7 @@ build_ubuntu_docker() {
       flutter build linux --release ${DEFINE}
       BUNDLE="$(find build/linux -maxdepth 3 -type d -name bundle | head -1)"
       test -n "${BUNDLE}"
+      test -x "${BUNDLE}/erebrus-seal"
       if [[ -f bin/sing-box/linux-amd64/sing-box ]]; then
         install -m 755 bin/sing-box/linux-amd64/sing-box "${BUNDLE}/sing-box"
       fi
