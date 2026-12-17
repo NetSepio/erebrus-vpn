@@ -39,7 +39,7 @@ void main() {
   const access = LocalProxyAccess(
     port: 23456,
     username: '0123456789abcdef',
-    password: '00112233445566778899aabbccddeeff',
+    password: '00112233445566778899aabbccddeeff', // gitleaks:allow
   );
 
   setUp(() {
