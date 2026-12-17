@@ -83,6 +83,8 @@ String? _byCode(GatewayException e, String node) {
       return '$node is full right now — choose another server';
     case 'NODE_NOT_FOUND':
       return 'Node no longer registered — refresh Servers and pick another node';
+    case 'NODE_DEGRADED':
+      return "$node isn't passing traffic right now — choose another server";
     case 'IDEMPOTENCY_CONFLICT':
       return 'A previous connection attempt is still being processed — try again';
   }

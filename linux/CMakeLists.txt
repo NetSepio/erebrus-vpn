@@ -68,6 +68,8 @@ add_subdirectory("runner")
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../scripts/singbox-runtime.cmake")
 erebrus_bundle_singbox(${BINARY_NAME} linux-amd64)
+include("${CMAKE_CURRENT_SOURCE_DIR}/../scripts/erebrus-seal-runtime.cmake")
+erebrus_bundle_seal(${BINARY_NAME} linux-amd64)
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
@@ -106,6 +108,8 @@ set(INSTALL_BUNDLE_LIB_DIR "lib")
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "."
   COMPONENT Runtime)
 install(PROGRAMS "${EREBRUS_SINGBOX_BINARY}" DESTINATION "."
+  COMPONENT Runtime)
+install(PROGRAMS "${EREBRUS_SEAL_BINARY}" DESTINATION "."
   COMPONENT Runtime)
 
 configure_file("runner/erebrus-vpn.desktop.in"

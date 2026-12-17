@@ -37,19 +37,19 @@ final class TunnelManager {
         }
     }
 
-    func start(config: String, profileName: String) async throws {
+    func start(config: String, profileName: String, routing: TunnelRouting) async throws {
         await MainActor.run { lastError = nil }
         do {
-            try await startTunnel(config: config, profileName: profileName)
+            try await startTunnel(config: config, profileName: profileName, routing: routing)
         } catch {
             await MainActor.run { lastError = error.localizedDescription }
             throw error
         }
     }
 
-    private func startTunnel(config: String, profileName: String) async throws {
+    private func startTunnel(config: String, profileName: String, routing: TunnelRouting) async throws {
         setStage("connecting")
-        try await queueStart(config: config, profileName: profileName).value
+        try await queueStart(config: config, profileName: profileName, routing: routing).value
     }
 
     /// Queues the start with the moves: after any move already queued, and
@@ -57,19 +57,25 @@ final class TunnelManager {
     /// preference it loaded. One running during the start could judge the
     /// old profile against the keychain item the start just wrote, and save
     /// that stale copy over the new profile.
-    private func queueStart(config: String, profileName: String) -> Task<Void, Error> {
+    private func queueStart(
+        config: String, profileName: String, routing: TunnelRouting
+    ) -> Task<Void, Error> {
         migrationLock.lock()
         defer { migrationLock.unlock() }
         let previous = legacyMigration
         let start = Task {
             await previous?.value
-            try await self.replaceProfileAndStart(config: config, profileName: profileName)
+            try await self.replaceProfileAndStart(
+                config: config, profileName: profileName, routing: routing
+            )
         }
         legacyMigration = Task { _ = await start.result }
         return start
     }
 
-    private func replaceProfileAndStart(config: String, profileName: String) async throws {
+    private func replaceProfileAndStart(
+        config: String, profileName: String, routing: TunnelRouting
+    ) async throws {
         let manager = try await loadOrCreateManager()
 
         if manager.isOnDemandEnabled {
@@ -88,6 +94,11 @@ final class TunnelManager {
         let proto = manager.protocolConfiguration as! NETunnelProviderProtocol
         proto.providerBundleIdentifier = TunnelConstants.tunnelBundleId
         proto.serverAddress = TunnelConstants.providerDescription
+        // Written on every connect, so the saved profile follows the kill
+        // switch and "Allow LAN access" settings. The system applies them to
+        // every start of this profile, On Demand restarts included.
+        proto.includeAllNetworks = routing.includeAllNetworks
+        proto.excludeLocalNetworks = routing.excludeLocalNetworks
         let kind = try TunnelConfiguration.kind(config)
         let hadReference = proto.providerConfiguration?[TunnelConfiguration.referenceKey] != nil
         let saved = try storeProfile(config, kind: kind, profileName: profileName)
@@ -245,11 +256,15 @@ final class TunnelManager {
         }
     }
 
-    func setOnDemandEnabled(_ enabled: Bool) async -> Bool {
+    /// The saved profile is the kill-switch block profile after the kill
+    /// switch engaged, and a disconnect leaves it saved. On Demand is armed for
+    /// it only with [allowBlockProfile], which the app passes only while a
+    /// kill-switch session is active.
+    func setOnDemandEnabled(_ enabled: Bool, allowBlockProfile: Bool = false) async -> Bool {
         await settleLegacyMigration()
         guard let manager = try? await loadManager() else { return false }
-        if enabled && !Self.profileStartable(manager) {
-            NSLog("[TunnelManager] On Demand left off: the saved profile cannot start")
+        if enabled && !Self.profileStartable(manager, allowBlock: allowBlockProfile) {
+            NSLog("[TunnelManager] On Demand left off: the saved profile cannot start or only blocks")
             await turnOffOnDemand(manager)
             return false
         }
@@ -275,14 +290,18 @@ final class TunnelManager {
     /// profile (after sign-out) and a classical one under a required policy
     /// are refused there, and On Demand would relaunch them on every network
     /// change.
-    private static func profileStartable(_ manager: NETunnelProviderManager) -> Bool {
+    /// With [allowBlock] false the block profile counts as not startable.
+    private static func profileStartable(
+        _ manager: NETunnelProviderManager, allowBlock: Bool = true
+    ) -> Bool {
         guard let proto = manager.protocolConfiguration as? NETunnelProviderProtocol,
-              let saved = proto.providerConfiguration else { return false }
-        return (try? TunnelConfiguration.startable(
-            saved,
-            sealedRequired: TunnelConfiguration.sealedRequirement,
-            load: { try TunnelConfiguration.load(id: $0) }
-        )) != nil
+              let saved = proto.providerConfiguration,
+              let started = try? TunnelConfiguration.startable(
+                  saved,
+                  sealedRequired: TunnelConfiguration.sealedRequirement,
+                  load: { try TunnelConfiguration.load(id: $0) }
+              ) else { return false }
+        return allowBlock || started.kind != "block"
     }
 
     /// Runs after a policy write and at launch: a profile the new policy
@@ -429,4 +448,16 @@ final class TunnelManager {
         observeStatus(of: manager)
         return manager
     }
+}
+
+/// How the saved profile routes traffic, from the kill switch and "Allow LAN
+/// access" settings at connect time.
+struct TunnelRouting {
+    /// Kill switch: the system drops traffic outside the tunnel, even while
+    /// the extension is down, until it reconnects or the user disconnects.
+    var includeAllNetworks = false
+    /// "Allow LAN access": local networks stay reachable outside the tunnel.
+    /// Only takes effect with includeAllNetworks; without it the config's
+    /// excluded routes keep LAN traffic outside.
+    var excludeLocalNetworks = true
 }

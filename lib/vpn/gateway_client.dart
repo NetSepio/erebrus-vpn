@@ -300,6 +300,14 @@ class GatewayException implements Exception {
   bool get isPlanLimitRejected =>
       code == 'VPN_DEVICE_LIMIT' || code == 'VPN_DEVICE_PAUSED';
 
+  /// The gateway has no client row for this device's id or key (I1). The
+  /// only answer that makes the app replace its WireGuard key.
+  bool get isClientNotFound => code == 'CLIENT_NOT_FOUND';
+
+  /// The node failed the gateway's traffic probe and takes no new peers
+  /// (I2). It is treated as unavailable, and another node is offered.
+  bool get isNodeDegraded => code == 'NODE_DEGRADED';
+
   bool get blocksProvisioningFallback =>
       blocksAuthenticatedRequest || isDeviceLimitReached || isPlanLimitRejected ||
       code == PqReason.sealedRequired;

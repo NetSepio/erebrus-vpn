@@ -20,7 +20,7 @@ without you having to fiddle with settings.
 - **Flexible sign-in** — wallet, Google, Apple, browser, and token flows where supported
 - **Organization nodes** — switch organizations and connect to their public or private nodes
 - **Private browser built in** — Brave Search, tabs, and dark web pages, plus speed, IP, DNS, WebRTC, and IPv6 tools
-- **Post-quantum key delivery** — on Android and iOS, the app seals an extra tunnel key
+- **Post-quantum key delivery** — on every platform, the app seals an extra tunnel key
   to the node with ML-KEM-768 + X25519, so breaking WireGuard's classical key exchange
   later is not enough to read traffic recorded today. Needs a node that supports it
 - **Clear diagnostics** — see whether WireGuard, VLESS + REALITY, or Hysteria2 is active

@@ -1,14 +1,25 @@
 import 'package:flutter/services.dart';
 
+import '../../platform/platform_capabilities.dart';
+import 'desktop_psk_sealer.dart';
 import 'pq_models.dart';
 
-/// Calls erebruspq.SealPSK (V1) through the existing `dev.erebrus/singbox`
-/// channel. All cryptography is native; Dart only carries strings.
+/// Calls erebruspq.SealPSK (V1): through the existing `dev.erebrus/singbox`
+/// channel on Android, iOS and macOS, and through the bundled `erebrus-seal`
+/// helper on Windows and Linux ([DesktopPskSealer]). All cryptography is
+/// native; Dart only carries strings.
 class PskSealer {
-  const PskSealer({MethodChannel? channel})
+  const PskSealer({MethodChannel? channel, this.desktop, this.useHelper})
     : _channel = channel ?? const MethodChannel('dev.erebrus/singbox');
 
   final MethodChannel _channel;
+
+  /// The Windows/Linux sealer.
+  final DesktopPskSealer? desktop;
+
+  /// Seal through [desktop] instead of the channel. Defaults to the platform:
+  /// Windows and Linux use the helper. Set in tests to pick a path.
+  final bool? useHelper;
 
   /// Verifies the node's signed recipient and seals a fresh PSK to it. Fails
   /// closed with [PqBlockedException] (PQ_UNAVAILABLE): never returns a key
@@ -20,6 +31,15 @@ class PskSealer {
     required String pskRecipient,
     required String pskRecipientSig,
   }) async {
+    if (useHelper ?? PlatformCapabilities.usesDesktopVpnRunner) {
+      return (desktop ?? const DesktopPskSealer()).seal(
+        nodeId: nodeId,
+        nodeWgPublicKey: nodeWgPublicKey,
+        clientWgPublicKey: clientWgPublicKey,
+        pskRecipient: pskRecipient,
+        pskRecipientSig: pskRecipientSig,
+      );
+    }
     Map<String, dynamic>? out;
     try {
       out = await _channel.invokeMapMethod<String, dynamic>('sealPsk', {

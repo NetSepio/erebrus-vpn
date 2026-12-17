@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:erebrus_vpn/auth/auth_repository.dart';
 import 'package:erebrus_vpn/auth/session_transport.dart';
 import 'package:erebrus_vpn/vpn/gateway_client.dart';
-import 'package:erebrus_vpn/vpn/pq/pq_feature_flags.dart';
+import 'package:erebrus_vpn/vpn/pq/pq_platform_support.dart';
 import 'package:erebrus_vpn/vpn/pq/pq_models.dart';
 import 'package:erebrus_vpn/vpn/pq/psk_sealer.dart';
 import 'package:erebrus_vpn/vpn/pq/psk_store.dart';
@@ -302,38 +302,21 @@ void main() {
     });
   });
 
-  group('V4 feature flags', () {
-    test('off unless the platform is listed', () {
+  group('platform support', () {
+    test('seals wherever the erebruspq bridge is linked', () {
+      expect(PqPlatformSupport.bridgePlatforms, {
+        'android',
+        'ios',
+        'macos',
+        'windows',
+        'linux',
+      });
       expect(
-        PqFeatureFlags.isEnabled(platform: 'android', platforms: ''),
-        isFalse,
+        PqPlatformSupport.canSeal,
+        PqPlatformSupport.bridgePlatforms.contains(
+          PqPlatformSupport.currentPlatform,
+        ),
       );
-      expect(
-        PqFeatureFlags.isEnabled(platform: 'android', platforms: 'android'),
-        isTrue,
-      );
-      expect(
-        PqFeatureFlags.isEnabled(platform: 'ios', platforms: ' Android , IOS '),
-        isTrue,
-      );
-      expect(
-        PqFeatureFlags.isEnabled(platform: 'macos', platforms: 'android,ios'),
-        isFalse,
-      );
-    });
-
-    test('platforms without a bridge stay off whatever the list says', () {
-      for (final p in ['windows', 'linux', 'web']) {
-        expect(
-          PqFeatureFlags.isEnabled(platform: p, platforms: p),
-          isFalse,
-          reason: p,
-        );
-      }
-    });
-
-    test('this test build enables nothing', () {
-      expect(PqFeatureFlags.sealedPskEnabled, isFalse);
     });
   });
 
@@ -1267,7 +1250,7 @@ void main() {
 
     tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-    Future<SealedPsk> callSeal() => const PskSealer().seal(
+    Future<SealedPsk> callSeal() => const PskSealer(useHelper: false).seal(
       nodeId: 'n',
       nodeWgPublicKey: _nodeWgKey,
       clientWgPublicKey: 'c',

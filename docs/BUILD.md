@@ -111,6 +111,11 @@ excluded from every desktop build.
 Windows/Linux tunneling uses the **sing-box CLI**, not the
 C++ `singbox_plugin` stubs in `windows/runner/` and `linux/runner/`.
 
+Windows and Linux builds need **Go 1.25 or newer** on PATH: CMake builds
+`erebrus-seal`, the post-quantum seal helper, and puts it beside the app and
+sing-box. Without Go, CMake uses a copy from `./scripts/build-erebrus-seal.sh`
+under `bin/erebrus-seal/`, and fails if there is none.
+
 ```bash
 ./scripts/fetch-singbox-cli.sh windows   # or linux
 flutter run -d windows                   # or -d linux
@@ -189,13 +194,9 @@ instead of rebuilding.
 
 ### Post-quantum sealing
 
-`EREBRUS_PQ_PSK_PLATFORMS` lists the platforms whose build seals a
-post-quantum preshared key. Releases use `android,ios`. It is read at compile
-time, so a plain `flutter build` leaves sealing off:
-
-- **GitHub `Release` workflow:** set at the top of `release.yml`.
-- **Local release scripts:** set in `.env` (see `.env.example`), which they pass
-  as `--dart-define-from-file=.env`.
+Every build seals a post-quantum preshared key for nodes that support it;
+there is no switch. Android, iOS and macOS link the erebruspq bridge. Windows
+and Linux bundle it as `erebrus-seal`, a small Go helper beside sing-box.
 
 To check a build, connect to a post-quantum node and open network diagnostics.
 The Quantum row should read `pq_psk`.

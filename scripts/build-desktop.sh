@@ -39,6 +39,10 @@ package_linux() {
     echo "CMake did not package sing-box in ${bundle}; rebuild the Linux x64 release." >&2
     exit 1
   }
+  [[ -x "${bundle}/erebrus-seal" ]] || {
+    echo "CMake did not package erebrus-seal in ${bundle}; install Go 1.25+ and rebuild." >&2
+    exit 1
+  }
   tar -czf "${out}" -C "$(dirname "${bundle}")" "$(basename "${bundle}")"
   echo "✓ packaged → ${out}"
 }
@@ -55,6 +59,10 @@ package_windows() {
   local out="${ROOT_DIR}/dist/erebrus-vpn-windows-${tag}.zip"
   [[ -f "${runner_dir}/sing-box.exe" ]] || {
     echo "CMake did not package sing-box.exe in ${runner_dir}; rebuild the Windows x64 release." >&2
+    exit 1
+  }
+  [[ -f "${runner_dir}/erebrus-seal.exe" ]] || {
+    echo "CMake did not package erebrus-seal.exe in ${runner_dir}; install Go 1.25+ and rebuild." >&2
     exit 1
   }
   rm -f "${out}"

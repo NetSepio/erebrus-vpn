@@ -116,6 +116,14 @@
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
+            <!-- Android's Always-on VPN starts this service without a config
+                 to run, so the app does not offer it yet: with "Block
+                 connections without VPN" on, the phone would have no network
+                 at all. Declaring it unsupported keeps the system setting
+                 from being turned on for Erebrus. -->
+            <meta-data
+                android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
+                android:value="false" />
         </service>
 
         <!-- Don't delete the meta-data below.

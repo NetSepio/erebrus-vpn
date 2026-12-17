@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../platform/platform_capabilities.dart';
 import 'gateway_http.dart';
 import 'egress_ip_probe.dart';
+import 'local_proxy_access.dart';
 import 'pq/pq_models.dart';
 
 /// User-facing connection modes shown in the UI.
@@ -574,6 +575,11 @@ class SingboxConfigBuilder {
   static const String tunAddress = '172.19.0.1/30';
   static const String tunDnsAddress = '172.19.0.2';
 
+  /// Resolver used on the physical network for names that must resolve
+  /// before (or without) a tunnel: peer and carrier hosts, and the gateway
+  /// while the kill switch blocks.
+  static const String dnsBootstrapServer = '1.1.1.1';
+
   /// Destinations kept off the tunnel when "Allow LAN access" is on: private
   /// (RFC 1918 / ULA), link-local and multicast ranges, so another app can
   /// reach a computer on the same Wi-Fi while the VPN is connected.
@@ -592,14 +598,38 @@ class SingboxConfigBuilder {
     'ff00::/8',
   ]);
 
-  /// Local mixed inbound used by desktop system proxy mode and explicit tunnel
-  /// health probes. Mobile WebViews travel through the system TUN directly.
+  /// Loopback mixed inbound: the system proxy on Windows and Linux, and the
+  /// egress probe everywhere. [localProxyPort] is the fixed, open desktop
+  /// port; system-tunnel configs (Android, iOS, macOS) take a per-install port
+  /// and credentials from [LocalProxyAccess].
   static const String localProxyHost = '127.0.0.1';
   static const int localProxyPort = 10808;
+
+  /// The mixed inbound port of a config built with [systemTunnel].
+  static int localProxyListenPort({required bool systemTunnel}) =>
+      systemTunnel ? LocalProxyAccess.current.port : localProxyPort;
+
+  /// The mixed inbound as an HTTP `PROXY` authority, with this install's
+  /// credentials under the system tunnel.
+  static String localProxyAuthority({required bool systemTunnel}) =>
+      systemTunnel
+          ? LocalProxyAccess.current.proxyAuthority(localProxyHost)
+          : '$localProxyHost:$localProxyPort';
   static const sealedProbePrefix = 'sealed-wg-';
   static const String localMixedInboundTag = 'mixed-in';
 
-  /// Enables the local Clash API so the app can read live traffic stats.
+  /// sing-box log level for a tunnel config. At `info` sing-box logs every
+  /// connection with its destination, and the platform log keeps it (os_log,
+  /// logcat), so a release build logs at `warn` unless the user turned on
+  /// "Detailed tunnel logs".
+  static String tunnelLogLevel({
+    required bool verbose,
+    bool release = kReleaseMode,
+  }) => release && !verbose ? 'warn' : 'info';
+
+  /// Enables the local Clash API, which the Windows and Linux runner reads for
+  /// live traffic stats. System-tunnel builds take their counters from libbox's
+  /// command server and open no API port.
   static Map<String, dynamic> _withClashApi(Map<String, dynamic> config) {
     final out = Map<String, dynamic>.from(config);
     final experimental = Map<String, dynamic>.from(
@@ -672,17 +702,23 @@ class SingboxConfigBuilder {
     /// "Allow LAN access": keep [lanExcludeAddresses] off the TUN and route
     /// private destinations `direct`. False is a strict full tunnel.
     bool allowLan = false,
+
+    /// "Detailed tunnel logs": sing-box logs at `info`, one line per
+    /// connection with its destination, even in a release build.
+    bool verboseLogs = false,
   }) {
     if (!bundle.hasWireGuard) {
       throw StateError('credential bundle is missing wireguard fields');
     }
-    final config = transport == Transport.wireguard
+    var config = transport == Transport.wireguard
         ? _buildDirectWireGuard(bundle: bundle, clientPrivateKey: clientPrivateKey,
             useSystemTunnel: useSystemTunnel, resolvedHosts: resolvedHosts,
             allowLan: allowLan)
         : _buildStealth(bundle: bundle, transport: transport, clientPrivateKey: clientPrivateKey,
             useSystemTunnel: useSystemTunnel, resolvedHosts: resolvedHosts,
             allowLan: allowLan);
+    if (!useSystemTunnel) config = _withClashApi(config);
+    config['log'] = {'level': tunnelLogLevel(verbose: verboseLogs)};
     if (bundle.installsSealedPsk) {
       // Mark this installation on the existing loopback proxy. Probe traffic
       // must use its WG peer, including when a carrier adds bypass rules.
@@ -709,8 +745,7 @@ class SingboxConfigBuilder {
     final peerHost = _peerHost(host, resolvedHosts);
     final dnsServer = bundle.dns.isNotEmpty ? bundle.dns : '1.1.1.1';
 
-    return _withClashApi({
-      'log': {'level': 'info'},
+    return {
       'dns': _dnsConfig(
         remoteServer: dnsServer,
         wgTag: wgEndpointTag,
@@ -745,7 +780,7 @@ class SingboxConfigBuilder {
         wgServerHost: peerHost,
         allowLan: allowLan,
       ),
-    });
+    };
   }
 
   /// Stealth carriers reuse the node-provided sing-box profile (loopback WG peer).
@@ -834,8 +869,7 @@ class SingboxConfigBuilder {
         carrierHost,
     };
 
-    return _withClashApi({
-      'log': {'level': 'info'},
+    return {
       'dns': _dnsConfig(
         remoteServer: dnsServer,
         wgTag: wgEndpointTag,
@@ -851,7 +885,7 @@ class SingboxConfigBuilder {
         extraRules: extraRules,
         allowLan: allowLan,
       ),
-    });
+    };
   }
 
   /// Ensures carrier outbounds carry REALITY/TLS params (from [bundle.vlessUri]
@@ -940,7 +974,7 @@ class SingboxConfigBuilder {
     // Native TUN: bootstrap resolver on the underlying network so peer
     // hostnames can be resolved before the WireGuard endpoint is up.
     final servers = <Map<String, dynamic>>[
-      {'tag': 'dns-direct', 'address': '1.1.1.1', 'detour': 'direct'},
+      {'tag': 'dns-direct', 'address': dnsBootstrapServer, 'detour': 'direct'},
       {'tag': 'dns-remote', 'address': remoteServer, 'detour': wgTag},
     ];
     final rules = <Map<String, dynamic>>[
@@ -979,14 +1013,22 @@ class SingboxConfigBuilder {
         'sniff': true,
       });
     }
-    inbounds.add({
+    inbounds.add(_mixedInbound(systemTunnel: includeTun));
+    return inbounds;
+  }
+
+  /// The loopback mixed inbound. With the system tunnel it takes this
+  /// install's port and requires its credentials ([LocalProxyAccess]); the
+  /// desktop proxy port stays fixed and open for the system proxy.
+  static Map<String, dynamic> _mixedInbound({required bool systemTunnel}) {
+    return {
       'type': 'mixed',
       'tag': localMixedInboundTag,
       'listen': localProxyHost,
-      'listen_port': localProxyPort,
+      'listen_port': localProxyListenPort(systemTunnel: systemTunnel),
+      if (systemTunnel) 'users': [LocalProxyAccess.current.user],
       'sniff': true,
-    });
-    return inbounds;
+    };
   }
 
   /// WireGuard interface addresses as sing-box prefixes. Nodes send a wg-quick
@@ -1134,7 +1176,20 @@ class SingboxConfigBuilder {
   /// connected tunnel does: LAN destinations never cross the internet, so a
   /// dropped tunnel exposes nothing that "Allow LAN access" did not already
   /// send outside it. Everything that does reach sing-box is still blocked.
-  static Map<String, dynamic> killSwitchBlockConfig({bool allowLan = false}) {
+  ///
+  /// [gatewayHost] on [gatewayPort] is the one exception on mobile: the
+  /// app's connections to the Erebrus gateway, and the lookup of its name
+  /// through [dnsBootstrapServer], leave on the physical network. The app can
+  /// then provision a node and swap the tunnel in without lifting the block.
+  /// A connection is matched by its TLS server name and then dialled to that
+  /// name, never to the address it was opened to, so naming the gateway
+  /// reaches nothing else. Every other lookup is refused and every other
+  /// connection blocked.
+  static Map<String, dynamic> killSwitchBlockConfig({
+    bool allowLan = false,
+    String? gatewayHost,
+    int gatewayPort = 443,
+  }) {
     if (PlatformCapabilities.usesDesktopVpnRunner) {
       return _withClashApi({
         'log': {'level': 'warn'},
@@ -1154,8 +1209,30 @@ class SingboxConfigBuilder {
       });
     }
 
+    final gateway = gatewayHost?.trim() ?? '';
+    final reachGateway = gateway.isNotEmpty;
+    final lookUpGateway = reachGateway && !_isIpLiteral(gateway);
     return {
       'log': {'level': 'warn'},
+      if (lookUpGateway)
+        'dns': {
+          'servers': [
+            {
+              'tag': 'dns-direct',
+              'address': dnsBootstrapServer,
+              'detour': 'direct',
+            },
+            {'tag': 'dns-refused', 'address': 'rcode://refused'},
+          ],
+          'rules': [
+            {
+              'domain': [gateway],
+              'server': 'dns-direct',
+            },
+          ],
+          'final': 'dns-refused',
+          'strategy': 'ipv4_only',
+        },
       'inbounds': [
         {
           'type': 'tun',
@@ -1165,19 +1242,37 @@ class SingboxConfigBuilder {
           'strict_route': true,
           if (allowLan) 'route_exclude_address': lanExcludeAddresses,
           'stack': 'gvisor',
+          // The gateway rule matches the TLS server name, and the direct
+          // outbound dials that name rather than the address asked for.
+          if (lookUpGateway) ...{
+            'sniff': true,
+            'sniff_override_destination': true,
+          },
         },
-        {
-          'type': 'mixed',
-          'tag': localMixedInboundTag,
-          'listen': localProxyHost,
-          'listen_port': localProxyPort,
-          'sniff': true,
-        },
+        _mixedInbound(systemTunnel: true),
       ],
       'outbounds': [
         {'type': 'block', 'tag': 'block'},
+        if (reachGateway) {'type': 'direct', 'tag': 'direct'},
       ],
-      'route': {'final': 'block', 'auto_detect_interface': true},
+      'route': {
+        if (reachGateway)
+          'rules': [
+            if (lookUpGateway) {'protocol': 'dns', 'action': 'hijack-dns'},
+            {
+              if (lookUpGateway)
+                'domain': [gateway]
+              else
+                'ip_cidr': [
+                  gateway.contains(':') ? '$gateway/128' : '$gateway/32',
+                ],
+              'port': [gatewayPort],
+              'outbound': 'direct',
+            },
+          ],
+        'final': 'block',
+        'auto_detect_interface': true,
+      },
     };
   }
 }

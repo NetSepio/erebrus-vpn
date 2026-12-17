@@ -15,6 +15,7 @@ import android.os.ParcelFileDescriptor
 import androidx.annotation.RequiresApi
 import java.net.InetAddress
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import io.nekohasekai.libbox.libbox.BoxService
 import io.nekohasekai.libbox.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.libbox.Libbox
@@ -36,7 +37,8 @@ class ErebrusVpnService : VpnService(), PlatformInterface {
     companion object {
         private const val ACTION_START = "com.erebrus.app.START"
         private const val ACTION_STOP = "com.erebrus.app.STOP"
-        private const val EXTRA_CONFIG = "config"
+        /** Which [SingboxBridge.putPendingConfig] request this start is. */
+        private const val EXTRA_REQUEST = "request"
         private const val EXTRA_NAME = "name"
         private const val EXTRA_SPLIT_ENABLED = "split_tunnel_enabled"
         private const val EXTRA_SPLIT_MODE = "split_tunnel_mode"
@@ -68,9 +70,13 @@ class ErebrusVpnService : VpnService(), PlatformInterface {
             notificationText: String? = null,
         ) {
             SingboxBridge.setSplitTunnel(splitTunnelEnabled, splitTunnelMode, splitTunnelPackages)
+            // The config holds the WireGuard private key and any PSK. Intent
+            // extras pass through the system process, so it stays in this
+            // process and the intent carries only a request number.
+            val request = SingboxBridge.putPendingConfig(config)
             val i = Intent(ctx, ErebrusVpnService::class.java).apply {
                 action = ACTION_START
-                putExtra(EXTRA_CONFIG, config)
+                putExtra(EXTRA_REQUEST, request)
                 putExtra(EXTRA_NAME, name)
                 putExtra(EXTRA_SPLIT_ENABLED, splitTunnelEnabled)
                 putExtra(EXTRA_SPLIT_MODE, splitTunnelMode)
@@ -115,7 +121,8 @@ class ErebrusVpnService : VpnService(), PlatformInterface {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
-                val config = intent.getStringExtra(EXTRA_CONFIG).orEmpty()
+                val request = intent.getLongExtra(EXTRA_REQUEST, -1L)
+                val config = SingboxBridge.takePendingConfig(request)
                 val name = intent.getStringExtra(EXTRA_NAME) ?: "Erebrus"
                 val splitEnabled = intent.getBooleanExtra(EXTRA_SPLIT_ENABLED, false)
                 val splitMode = intent.getStringExtra(EXTRA_SPLIT_MODE) ?: "exclude"
@@ -125,18 +132,41 @@ class ErebrusVpnService : VpnService(), PlatformInterface {
                 notifTitle = intent.getStringExtra(EXTRA_NOTIF_TITLE)
                 notifText = intent.getStringExtra(EXTRA_NOTIF_TEXT)
                 startForeground(NOTIF_ID, buildNotification(name))
+                // A newer start replaced this one; its own intent follows.
+                if (config == null && SingboxBridge.hasNewerStart(request)) {
+                    return START_NOT_STICKY
+                }
                 val generation = ++tunnelGeneration
                 tunnelExecutor.execute {
                     if (generation != tunnelGeneration) return@execute
-                    startTunnel(config, name, generation)
+                    // No config fails to parse and reports the error, as a
+                    // start without one always has.
+                    startTunnel(config.orEmpty(), name, generation)
                 }
+            }
+            else -> {
+                // Android's Always-on VPN starts the service with the
+                // android.net.VpnService action. The manifest declares
+                // SUPPORTS_ALWAYS_ON=false, so the system should not offer
+                // it; a start that still arrives has no config to run.
+                if (box == null && tunInterface == null) stopSelf(startId)
             }
         }
         return START_NOT_STICKY
     }
 
+    /**
+     * The user revoked the VPN or another VPN app took over. Runs on a binder
+     * thread, so the stop goes through [tunnelExecutor] like every other start
+     * and stop, and the generation bump abandons a start still in flight.
+     */
     override fun onRevoke() {
-        stopTunnel()
+        tunnelGeneration += 1
+        try {
+            tunnelExecutor.execute { stopTunnel() }
+        } catch (_: RejectedExecutionException) {
+            // Already destroyed: onDestroy released the tunnel.
+        }
         super.onRevoke()
     }
 

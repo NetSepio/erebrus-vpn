@@ -175,11 +175,21 @@ class SingboxEngine {
     }
   }
 
+  /// Starts [configJson], replacing any running tunnel.
+  ///
+  /// On iOS and macOS [killSwitch] and [allowLan] are written into the saved
+  /// VPN profile before it starts: the kill switch turns on
+  /// `includeAllNetworks`, so the system itself blocks traffic outside the
+  /// tunnel if the extension dies, and "Allow LAN access" turns on
+  /// `excludeLocalNetworks`. The system keeps both for any later start of that
+  /// profile, On Demand included. Other platforms ignore them.
   Future<void> start(
     String configJson, {
     String profileName = 'Erebrus',
     SplitTunnelConfig splitTunnel = const SplitTunnelConfig(),
     bool preserveProxy = false,
+    bool killSwitch = false,
+    bool allowLan = true,
   }) async {
     final generation = ++_generation;
     if (_useDesktopRunner) {
@@ -206,6 +216,8 @@ class SingboxEngine {
       'splitTunnelEnabled': splitTunnel.enabled,
       'splitTunnelMode': splitTunnel.mode.name,
       'splitTunnelPackages': splitTunnel.packages,
+      'includeAllNetworks': killSwitch,
+      'excludeLocalNetworks': allowLan,
     });
     if (generation == _generation) _requestAccepted = true;
   }
@@ -289,11 +301,21 @@ class SingboxEngine {
 
   /// Configures Apple VPN On Demand. Other platforms retain their existing
   /// app-launch auto-connect behavior and report this capability as absent.
-  Future<bool> setOnDemandEnabled(bool enabled) async {
+  ///
+  /// On Demand restarts the saved profile, which is the kill-switch block
+  /// profile after the kill switch engaged. The native side arms it for that
+  /// profile only with [allowBlockProfile], which the caller sets only while
+  /// a kill-switch session is active, so a user who disconnected is not
+  /// blocked again at the next network change.
+  Future<bool> setOnDemandEnabled(
+    bool enabled, {
+    bool allowBlockProfile = false,
+  }) async {
     if (!PlatformCapabilities.supportsOnDemand) return false;
     try {
       return await _method.invokeMethod<bool>('setOnDemandEnabled', {
             'enabled': enabled,
+            'allowBlock': allowBlockProfile,
           }) ??
           false;
     } on MissingPluginException {

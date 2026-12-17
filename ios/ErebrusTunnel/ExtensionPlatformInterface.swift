@@ -76,8 +76,10 @@ final class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoco
             }
             ipv4Settings.includedRoutes = ipv4Routes
             // "Allow LAN access": the config's `route_exclude_address` stays on
-            // the physical network. The protocol's includeAllNetworks is off
-            // (see includeAllNetworks() below), so the system honours these.
+            // the physical network. With the kill switch on, the profile's
+            // includeAllNetworks makes the system ignore these for local
+            // networks, and its excludeLocalNetworks (set from the same LAN
+            // setting by TunnelManager) keeps them outside instead.
             var ipv4Excluded: [NEIPv4Route] = []
             if let routeIterator = options.getInet4RouteExcludeAddress() {
                 while routeIterator.hasNext() {
@@ -243,9 +245,8 @@ final class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoco
 
     /// Tells libbox to use the gVisor stack (sing-tun requires it here). This is
     /// not NETunnelProviderProtocol.includeAllNetworks, which TunnelManager
-    /// leaves off: with that on, the system ignores excludedRoutes for local
-    /// networks unless excludeLocalNetworks is also set, and both are fixed in
-    /// the saved profile rather than following "Allow LAN access" per connect.
+    /// writes into the saved profile on every connect from the kill switch
+    /// setting, with excludeLocalNetworks from "Allow LAN access".
     func includeAllNetworks() -> Bool { true }
 
     func findConnectionOwner(

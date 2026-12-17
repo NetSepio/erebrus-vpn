@@ -124,6 +124,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     func writeMessage(_ message: String) {
         commandServer?.writeMessage(message)
-        log.info("\(message, privacy: .public)")
+        log.info("\(message, privacy: .private)")
     }
 }

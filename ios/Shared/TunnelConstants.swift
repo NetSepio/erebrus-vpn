@@ -25,6 +25,20 @@ enum TunnelConfiguration {
     static let queryKind = Data("activeTunnelKind".utf8)
     static let policyKey = "sealedWireGuardRequired"
 
+    // Match only the pre-upgrade open probe belonging to the live sealed
+    // installation. Never send the saved profile or its secrets to Flutter.
+    static func usesLegacyProbe(_ config: String, tag: String) -> Bool {
+        guard tag.hasPrefix("sealed-wg-"),
+              let object = try? JSONSerialization.jsonObject(with: Data(config.utf8)),
+              let dict = object as? [String: Any],
+              let inbounds = dict["inbounds"] as? [[String: Any]] else { return false }
+        return inbounds.contains {
+            $0["tag"] as? String == tag && $0["type"] as? String == "mixed" &&
+            $0["listen"] as? String == "127.0.0.1" &&
+            $0["listen_port"] as? Int == 10808 && $0["users"] == nil
+        }
+    }
+
     static func kind(_ config: String) throws -> String {
         let object = try JSONSerialization.jsonObject(with: Data(config.utf8))
         guard let dict = object as? [String: Any],

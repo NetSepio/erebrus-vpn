@@ -128,24 +128,11 @@ class SingboxDesktopRunner {
 
   Future<String?> findBinary() async {
     if (_findBinaryOverride != null) return _findBinaryOverride!();
-    final exe = Platform.resolvedExecutable;
-    final exeDir = p.dirname(exe);
-    final name = Platform.isWindows ? 'sing-box.exe' : 'sing-box';
-    final cwd = Directory.current.path;
-
-    final candidates = <String>[
-      if (Platform.environment['EREBRUS_SINGBOX'] != null)
-        Platform.environment['EREBRUS_SINGBOX']!,
-      if (Platform.isMacOS) p.join(exeDir, '..', 'Resources', name),
-      p.join(exeDir, name),
-      p.join(exeDir, 'data', name),
-      p.join(cwd, 'bin', 'sing-box', 'darwin-arm64', name),
-      p.join(cwd, 'bin', 'sing-box', 'darwin-amd64', name),
-      p.join(cwd, 'bin', 'sing-box', 'linux-amd64', name),
-      p.join(cwd, 'bin', 'sing-box', 'windows-amd64', name),
-      p.join(cwd, 'bin', name),
-      p.join(cwd, 'native', name),
-    ];
+    final candidates = binaryCandidates(
+      executable: Platform.resolvedExecutable,
+      workingDirectory: Directory.current.path,
+      environment: Platform.environment,
+    );
 
     for (final c in candidates) {
       final resolved = p.normalize(c);
@@ -158,6 +145,41 @@ class SingboxDesktopRunner {
       '[DesktopVPN] sing-box not found (searched ${candidates.length} paths)',
     );
     return null;
+  }
+
+  /// Where sing-box may be, in order. The tunnel runs with its privileges,
+  /// so release builds look only next to the app itself. The working
+  /// directory and `EREBRUS_SINGBOX`, which anything that launches the app
+  /// controls, are for development builds only (VPN-09).
+  @visibleForTesting
+  static List<String> binaryCandidates({
+    required String executable,
+    required String workingDirectory,
+    required Map<String, String> environment,
+    bool development = kDebugMode,
+    bool? windows,
+    bool? macOS,
+  }) {
+    final isWindows = windows ?? Platform.isWindows;
+    final isMacOS = macOS ?? Platform.isMacOS;
+    final exeDir = p.dirname(executable);
+    final name = isWindows ? 'sing-box.exe' : 'sing-box';
+    final cwd = workingDirectory;
+    final override = environment['EREBRUS_SINGBOX'];
+    return <String>[
+      if (development && override != null) override,
+      if (isMacOS) p.join(exeDir, '..', 'Resources', name),
+      p.join(exeDir, name),
+      p.join(exeDir, 'data', name),
+      if (development) ...[
+        p.join(cwd, 'bin', 'sing-box', 'darwin-arm64', name),
+        p.join(cwd, 'bin', 'sing-box', 'darwin-amd64', name),
+        p.join(cwd, 'bin', 'sing-box', 'linux-amd64', name),
+        p.join(cwd, 'bin', 'sing-box', 'windows-amd64', name),
+        p.join(cwd, 'bin', name),
+        p.join(cwd, 'native', name),
+      ],
+    ];
   }
 
   Future<bool> prepare() async {

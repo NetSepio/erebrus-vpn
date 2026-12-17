@@ -5,3 +5,6 @@
 
 # A WireGuard public key used as test data for the node capability parser.
 8779900f55d55aa05fcfaaa756739646d1f14748:test/pq_vpn_test.dart:generic-api-key:22
+
+# Fake local-proxy password used as test data for the tunnel config hardening tests.
+349d7f143ff41c06729bec3d260dccd0d86be2e4:test/tunnel_config_hardening_test.dart:generic-api-key:42
