@@ -1,6 +1,25 @@
 # Changelog
 
-## Unreleased
+## 1.1.2+16 — 2026-12-18
+
+### TL;DR
+
+- Post-quantum sealing now works on macOS, Windows and Linux too, so a
+  workspace that requires it can use every app.
+- The kill switch recovers by itself. After a short outage the app
+  reconnects without being opened, and on iOS and macOS the system keeps
+  blocking even if Erebrus is closed.
+- Switching nodes no longer sends traffic outside the tunnel while the new
+  node is being set up.
+- Release builds no longer write the sites you visit into the system log.
+  **Detailed tunnel logs** in Settings turns that on for troubleshooting.
+
+### Added
+
+- **Detailed tunnel logs** setting, off by default. Release builds log the
+  tunnel at warning level only, Apple log lines are private, and the app's
+  own debug output is silenced. Turn it on to log every connection while
+  troubleshooting. It applies on the next connect.
 
 ### Changed
 
@@ -11,6 +30,73 @@
   ship the seal as `erebrus-seal`, a small helper beside sing-box, so their
   builds need Go 1.25 or newer. Sealing is no longer a build-time setting:
   `EREBRUS_PQ_PSK_PLATFORMS` is gone from `.env`.
+- **Switching nodes keeps the old tunnel until the new one is ready.** The
+  new node is provisioned and its config built while the current tunnel
+  still carries traffic, and only then are they swapped. With the kill
+  switch on, any gap is covered by the block. If the block can't be
+  confirmed after a second try, the switch stops with an error rather than
+  connecting without protection.
+- **The kill switch is enforced by the system on iOS and macOS.** Each
+  connect writes the kill switch and Allow LAN access settings into the VPN
+  profile (`includeAllNetworks`, `excludeLocalNetworks`), so the block holds
+  even if the tunnel extension or the app is closed.
+- **The kill switch recovers by itself.** While blocked, the app can still
+  reach the Erebrus gateway, and only the gateway, so it reconnects when the
+  network comes back instead of staying blocked until you open it. The
+  gateway's name is looked up through 1.1.1.1, and the gateway sees the
+  device's real address during a block.
+- **Fewer health checks.** The connection check is skipped while traffic is
+  flowing and backs off while the app is in the background. On iOS the
+  extension reports traffic stats when asked instead of every second.
+- **The kill switch setting says what it covers** on each platform.
+- **Android: Always-on VPN is declared unsupported.** The system setting
+  started the service with nothing to run, and with "Block connections
+  without VPN" the phone had no network at all. It can no longer be turned
+  on for Erebrus.
+
+### Fixed
+
+- **Key material is stored under one rule.** The WireGuard private key,
+  credential bundles and guest configs are kept like the post-quantum keys:
+  "this device only" keychain items on iOS and macOS (the data-protection
+  keychain on macOS, which Time Machine and Migration Assistant don't copy),
+  with no plaintext fallback outside debug builds. Existing entries move on
+  first launch. Before, a Mac set up with Migration Assistant could carry
+  the WireGuard key but not the post-quantum key, and the two Macs kept
+  breaking each other's tunnel.
+- **A deliberate disconnect stays disconnected.** On Demand could re-arm the
+  kill-switch block profile at the next network change after you
+  disconnected.
+- **The WireGuard key rotates only when the gateway no longer knows the
+  device** (`CLIENT_NOT_FOUND`). Any error containing "not found", such as a
+  missing wallet, used to rotate it, deleting the post-quantum keys for
+  every node.
+- **Android: revoking the VPN can't race the tunnel,** and the tunnel config,
+  keys included, is handed to the VPN service inside the app instead of
+  through the system in an Intent.
+- **Windows and Linux: release builds run only the sing-box shipped with the
+  app,** never one in the working directory or named by `EREBRUS_SINGBOX`.
+- **The local proxy on Android, iOS and macOS needs credentials.** It
+  listened on a fixed, open port (10808), which let any app on the device
+  send traffic through the tunnel past split tunneling. It now uses a
+  random port and credentials per install, and the unused Clash API on port
+  9090 is gone. A post-quantum tunnel left running by an older version on
+  iOS or macOS is reconnected with the new settings after the update.
+  Windows and Linux keep the fixed port, because the system proxy setting
+  can't carry credentials.
+
+### Build
+
+- Windows and Linux builds include `erebrus-seal`, built with Go or taken
+  from a prebuilt copy, and packaging fails if it is missing.
+- Third-party GitHub Actions that handle signing secrets are pinned by
+  commit.
+
+### Known issues
+
+- Android's Always-on VPN isn't supported yet.
+- If the kill-switch block can't be confirmed during a node switch, the app
+  shows an error and doesn't return to the previous node.
 
 ## 1.1.1+15 — 2026-12-15
 

@@ -23,6 +23,9 @@ without you having to fiddle with settings.
 - **Post-quantum key delivery** — on every platform, the app seals an extra tunnel key
   to the node with ML-KEM-768 + X25519, so breaking WireGuard's classical key exchange
   later is not enough to read traffic recorded today. Needs a node that supports it
+- **Kill switch that recovers** — blocks traffic if the tunnel drops (proxy traffic only on
+  Windows and Linux) and reconnects by itself when the network returns; on iOS and macOS the
+  system keeps blocking even if the app is closed
 - **Clear diagnostics** — see whether WireGuard, VLESS + REALITY, or Hysteria2 is active
 - **Easy config import** — file import everywhere, plus QR scanning on Android and iOS
 - **Works on phone and desktop** — Android, iOS, macOS, Windows, and Linux
@@ -54,7 +57,7 @@ without you having to fiddle with settings.
 | **Windows / Linux** | [GitHub Releases](https://github.com/NetSepio/erebrus-vpn/releases) (bundles from CI) |
 | **macOS** | Build from source — [docs/BUILD.md](docs/BUILD.md) |
 
-Current source version: **1.1.0+14**. See [CHANGELOG.md](CHANGELOG.md) for release notes.
+Current source version: **1.1.2+16**. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ---
 
