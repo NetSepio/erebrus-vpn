@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:erebrus_vpn/platform/platform_capabilities.dart';
 import 'package:erebrus_vpn/settings/app_settings_controller.dart';
 import 'package:erebrus_vpn/settings/split_tunnel_config.dart';
 import 'package:erebrus_vpn/vpn/pq/pq_models.dart';
@@ -326,6 +328,20 @@ void main() {
       beforeSync?.call();
       await controller.syncWithNative();
     }
+
+    test('replaces a legacy sealed Apple probe before checking health', () async {
+      const channel = MethodChannel('dev.erebrus/singbox');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async =>
+          call.method == 'usesLegacyProbe' && call.arguments == 'sealed-wg-example');
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await adopt(sealedPsk: true);
+      await _flush();
+      expect(controller.isConnected, isTrue);
+      expect(engine.kind, startsWith('sealed-wg-'));
+      expect(engine.kind, isNot('sealed-wg-example'));
+      expect(controller.killSwitchBlocking.value, isFalse);
+    }, skip: !PlatformCapabilities.supportsOnDemand);
 
     test('is pq_psk only after an egress probe through it', () async {
       probeGate = Completer<void>();

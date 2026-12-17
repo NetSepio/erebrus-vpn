@@ -101,7 +101,8 @@ class DesktopPskSealer {
     final platform = Platform.isWindows ? 'windows-amd64' : 'linux-amd64';
     final candidates = [
       p.join(exeDir, helperName),
-      p.join(Directory.current.path, 'bin', 'erebrus-seal', platform, helperName),
+      if (kDebugMode)
+        p.join(Directory.current.path, 'bin', 'erebrus-seal', platform, helperName),
     ];
     for (final path in candidates) {
       if (await File(path).exists()) return path;

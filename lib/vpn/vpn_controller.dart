@@ -91,6 +91,7 @@ class VpnController extends GetxController with WidgetsBindingObserver {
 
   String? _sealedProbeTag;
   Object _probeInstallation = Object();
+  String? _upgradeAttemptedTag;
   bool _startingClassical = false;
   Worker? _policyWorker;
 
@@ -535,6 +536,20 @@ class VpnController extends GetxController with WidgetsBindingObserver {
           );
         }
         _applySession(session);
+        // A pre-upgrade sealed Apple tunnel still listens on the former
+        // open port. Replace it while held, before the health monitor counts
+        // misses on the new authenticated port. Never probe the open port.
+        if (liveTag != null &&
+            liveTag != _upgradeAttemptedTag &&
+            session != null &&
+            _provision != null &&
+            await PqServices.usesLegacyProbe(liveTag)) {
+          if (generation != _generation || !isConnected) return;
+          _upgradeAttemptedTag = liveTag;
+          await connect(node: selectedNode.value);
+          if (generation != _generation) return;
+        }
+        if (generation != _generation) return;
         unawaited(_probeEgressIp());
         debugPrint(
           '[VPN] sync: native connected'
@@ -724,6 +739,7 @@ class VpnController extends GetxController with WidgetsBindingObserver {
       wasProtected: wasProtected,
     );
     if (fallback == null ||
+        (_killSwitchEnabled && !killSwitchBlocking.value && !isConnected) ||
         stage.value != VpnStage.error ||
         _cancelRequested ||
         _userDisconnecting ||
@@ -790,6 +806,7 @@ class VpnController extends GetxController with WidgetsBindingObserver {
           () => _engine.stop(preserveProxy: _preserveProxy),
         );
       } else if (heldDead && !PlatformCapabilities.usesDesktopVpnRunner) {
+        holding = holdingBlock = false;
         holdingBlock = holding = await _setAsideHeldTunnel(generation);
       }
       if (generation != _generation) return;
@@ -896,13 +913,6 @@ class VpnController extends GetxController with WidgetsBindingObserver {
             if (_cancelRequested) break;
             final t = candidates[i];
             try {
-              if (i > 0 || holding) {
-                // The swap: the held tunnel goes only now.
-                holding = holdingBlock = false;
-                await _ensureTunnelStopped();
-              }
-              if (generation != _generation) return;
-              if (_cancelRequested) break;
               if (!bundle.installsSealedPsk && PqServices.policy.policy.value.isRequired) {
                 throw const PqBlockedException(PqReason.pqUnavailable, 'Your workspace requires a sealed WireGuard key');
               }
@@ -918,6 +928,13 @@ class VpnController extends GetxController with WidgetsBindingObserver {
                 allowLan: _allowLan,
                 verboseLogs: _verboseLogs,
               );
+              if (i > 0 || holding) {
+                // The swap: the held tunnel goes only now.
+                holding = holdingBlock = false;
+                await _ensureTunnelStopped();
+              }
+              if (generation != _generation) return;
+              if (_cancelRequested) break;
               _startingClassical = !bundle.installsSealedPsk;
               _probeInstallation = Object();
               _sealedProbeTag = bundle.installsSealedPsk ?
@@ -1036,6 +1053,7 @@ class VpnController extends GetxController with WidgetsBindingObserver {
             } on PqBlockedException {
               rethrow;
             } catch (e) {
+              if (holding) rethrow;
               debugPrint('[VPN] transport ${t.label} failed: $e');
             }
             if (generation != _generation) return;
@@ -1097,6 +1115,7 @@ class VpnController extends GetxController with WidgetsBindingObserver {
             // The gateway could not be reached through the tunnel that is
             // up. Set it aside and provision once more.
             debugPrint('[VPN] gateway unreachable through the running tunnel');
+            holding = holdingBlock = false;
             holdingBlock = holding = await _setAsideHeldTunnel(generation);
             if (generation != _generation) return;
             attempt--;
@@ -1807,9 +1826,18 @@ class VpnController extends GetxController with WidgetsBindingObserver {
   /// up; otherwise nothing is.
   Future<bool> _setAsideHeldTunnel(int generation) async {
     if (_killSwitchEnabled) {
-      if (await _startBlockProfile(generation)) return true;
+      // A transient start or verification failure may recover. Only retry
+      // the block itself until it is verified, never unprotected provisioning.
+      for (var attempt = 0; attempt < 2; attempt++) {
+        if (generation != _generation || _cancelRequested) return false;
+        try {
+          if (await _startBlockProfile(generation)) return true;
+        } catch (_) {
+          if (attempt == 1) rethrow;
+        }
+      }
       if (generation != _generation) return false;
-      debugPrint('[VPN] block profile not verified — provisioning without it');
+      throw StateError('Kill switch could not be verified');
     }
     await _engineOperation<void>(
       generation,

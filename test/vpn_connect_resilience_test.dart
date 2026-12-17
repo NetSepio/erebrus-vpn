@@ -65,8 +65,16 @@ class _Engine implements SingboxEngine {
   @override
   Future<bool> verifyConnection() async =>
       !blocking && current == VpnStage.connected;
+  bool blockVerified = true;
+  int transientFailures = 0;
   @override
-  Future<bool> verifyBlocking() async => isBlocking;
+  Future<bool> verifyBlocking() async {
+    if (transientFailures > 0) {
+      transientFailures--;
+      return false;
+    }
+    return blockVerified && isBlocking;
+  }
   @override
   Future<String?> lastTunnelError() async => null;
   @override
@@ -275,6 +283,32 @@ void main() {
       expect(vpn.error.value, contains('Still connected to a'));
       expect(vpn.killSwitchBlocking.value, isFalse);
     });
+
+    test(
+      'VPN-02 does not retry unprotected when blocking cannot be verified',
+      () async {
+        await vpn.connect(node: _node('a'));
+        engine.blockVerified = false;
+        answers = [_unreachable(), _bundle()];
+        await vpn.connect(node: _node('b'));
+        expect(provisionLog.sublist(1), ['b:connected:tunnel']);
+      },
+      skip: PlatformCapabilities.usesDesktopVpnRunner,
+    );
+
+    test(
+      'retries a transient block failure before provisioning again',
+      () async {
+        await vpn.connect(node: _node('a'));
+        engine.transientFailures = 1;
+        answers = [_unreachable(), _bundle()];
+        await vpn.connect(node: _node('b'));
+        expect(engine.profiles.where((p) => p.endsWith('Kill switch')), hasLength(2));
+        expect(provisionLog.sublist(1), ['b:connected:tunnel', 'b:connected:block']);
+        expect(vpn.isConnected, isTrue);
+      },
+      skip: PlatformCapabilities.usesDesktopVpnRunner,
+    );
 
     test(
       'an unreachable gateway puts up the block profile before retrying',

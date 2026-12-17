@@ -64,6 +64,14 @@ final class SingboxBridge {
           await TunnelManager.shared.stop()
           self.complete(result, with: nil)
         }
+      case "usesLegacyProbe":
+          guard let tag = call.arguments as? String,
+                tag.hasPrefix("sealed-wg-"),
+                let config = try? TunnelConfiguration.load(id: tag) else {
+              result(false)
+              return
+          }
+          result(TunnelConfiguration.usesLegacyProbe(config, tag: tag))
       case "activeTunnelKind":
           Task { self.complete(result, with: await TunnelManager.shared.activeTunnelKind()) }
       case "setQuantumRequired":
