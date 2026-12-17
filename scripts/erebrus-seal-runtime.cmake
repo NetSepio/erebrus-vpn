@@ -39,9 +39,14 @@ function(erebrus_bundle_seal target platform)
   endif()
 
   # Beside the built executable for development runs; the install rules in
-  # the platform CMakeLists put it in the release bundle.
-  add_custom_command(TARGET ${target} POST_BUILD
+  # the platform CMakeLists put it in the release bundle. This is a target of
+  # its own, as for sing-box, not a POST_BUILD command: the app target is
+  # created in runner/, and CMake refuses build events on a target from any
+  # other directory ("TARGET ... was not created in this directory"), which
+  # stopped the v1.1.2 Windows and Linux release builds at configure time.
+  add_custom_target(erebrus_seal_copy ALL
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${binary}" "$<TARGET_FILE_DIR:${target}>"
     VERBATIM)
+  add_dependencies(erebrus_seal_copy ${target})
   set(EREBRUS_SEAL_BINARY "${binary}" PARENT_SCOPE)
 endfunction()
