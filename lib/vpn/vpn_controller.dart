@@ -10,6 +10,10 @@ import '../platform/platform_capabilities.dart';
 import '../platform/secure_storage.dart';
 import '../settings/app_settings_controller.dart';
 import '../settings/split_tunnel_config.dart';
+import 'carrier_preference.dart';
+import 'concurrent_route_plan.dart';
+import 'concurrent_session.dart';
+import 'network_route_ownership.dart';
 import 'gateway_client.dart';
 import 'gateway_controller.dart';
 import 'gateway_errors.dart';
@@ -45,8 +49,19 @@ class VpnController extends GetxController with WidgetsBindingObserver {
     this.egressProbe,
     this.beforeSessionSave,
     this.gatewayProbe,
+    this.adaptiveAutoOverride,
+    this.udpAvailable,
+    this.carrierClock,
   }) : _provision = provisioner,
        _engine = engine ?? SingboxEngine.instance;
+
+  /// Test hook. Null uses [adaptiveAutoEnabled], which is off by default.
+  final bool Function()? adaptiveAutoOverride;
+
+  /// Null means UDP availability is unknown and no carrier is removed for it.
+  final bool? udpAvailable;
+
+  final DateTime Function()? carrierClock;
 
   final SingboxEngine _engine;
   final Future<String?> Function()? egressProbe;
@@ -65,6 +80,10 @@ class VpnController extends GetxController with WidgetsBindingObserver {
   /// Why the last [_connectTo] failed, kept before the kill switch replaces
   /// [error] with its own message.
   String? _connectFailure;
+  CarrierMemory? _carrierMemory;
+
+  bool get _adaptiveAuto =>
+      adaptiveAutoOverride?.call() ?? adaptiveAutoEnabled();
 
   Future<void> _drainUnexpectedDrop() async {
     if (_pendingDropGeneration != _generation ||
@@ -710,6 +729,17 @@ class VpnController extends GetxController with WidgetsBindingObserver {
       error.value = 'VPN provisioning is not configured';
       return;
     }
+    if (Get.isRegistered<ConcurrentSession>()) {
+      try {
+        Get.find<ConcurrentSession>().noteInternetExit(target.id);
+      } on RouteOwnershipException catch (e) {
+        error.value = e.message;
+        if (!isConnected && !killSwitchBlocking.value) {
+          stage.value = VpnStage.error;
+        }
+        return;
+      }
+    }
     // An imported config never went through the gateway, so it carries no
     // sealed PSK. A workspace that requires one blocks it (V3).
     if (providedBundle != null &&
@@ -888,10 +918,24 @@ class VpnController extends GetxController with WidgetsBindingObserver {
 
           if (generation != _generation) return;
           // Filter candidate transports to what this node/bundle actually supports.
-          final candidates = mode.value.transports.where((t) {
+          final permitted = mode.value.transports.where((t) {
             if (t == Transport.wireguard) return true;
             return bundle.hasStealth && target.supportsStealth;
           }).toList();
+          final candidates = orderCarriers(
+            mode: mode.value,
+            permitted: permitted,
+            enabled: _adaptiveAuto,
+            lastGood: _carrierMemory,
+            now: carrierClock?.call() ?? DateTime.now(),
+            nodeId: target.id,
+            configFingerprint: carrierFingerprint(
+              endpoint: bundle.endpoint,
+              serverPublicKey: bundle.serverPublicKey,
+              mode: mode.value,
+            ),
+            udpAvailable: udpAvailable,
+          );
           if (candidates.isEmpty) {
             error.value = 'No usable transport for this node';
             stage.value = VpnStage.error;
@@ -932,6 +976,7 @@ class VpnController extends GetxController with WidgetsBindingObserver {
                 // Null unless the user explicitly shared one peer and one port.
                 // The private-network client is not called on this path.
                 share: _explicitShare,
+                concurrent: _concurrentPlan,
               );
               if (i > 0 || holding) {
                 // The swap: the held tunnel goes only now.
@@ -1044,6 +1089,18 @@ class VpnController extends GetxController with WidgetsBindingObserver {
                   debugPrint('[PQ] ${VpnPqLabel.pqPsk.wire} on ${target.name}');
                 }
                 _confirmedTransport = t;
+                if (_adaptiveAuto) {
+                  _carrierMemory = CarrierMemory(
+                    nodeId: target.id,
+                    configFingerprint: carrierFingerprint(
+                      endpoint: bundle.endpoint,
+                      serverPublicKey: bundle.serverPublicKey,
+                      mode: mode.value,
+                    ),
+                    transport: t,
+                    at: carrierClock?.call() ?? DateTime.now(),
+                  );
+                }
                 activeTransport.value = t;
                 stage.value = VpnStage.connected;
                 error.value = null;
@@ -1591,6 +1648,11 @@ class VpnController extends GetxController with WidgetsBindingObserver {
   /// One explicit inbound share, or null. Connect does not call the
   /// private-network client. A share is used only after that control builds
   /// one [TunnelShare] while the flag is on.
+  ConcurrentRoutePlan? get _concurrentPlan {
+    if (!Get.isRegistered<ConcurrentSession>()) return null;
+    return Get.find<ConcurrentSession>().planOrNull();
+  }
+
   TunnelShare? get _explicitShare {
     if (!Get.isRegistered<PrivateNetworkController>()) return null;
     final setting =

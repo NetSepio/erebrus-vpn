@@ -2,7 +2,9 @@ import 'package:get/get.dart';
 
 import '../auth/wallet_auth_controller.dart';
 import '../settings/app_settings_controller.dart';
+import 'concurrent_session.dart';
 import 'gateway_client.dart';
+import 'network_route_ownership.dart';
 import 'private_network_client.dart';
 import 'private_network_flag.dart';
 import 'private_network_models.dart';
@@ -110,6 +112,16 @@ class PrivateNetworkController extends GetxController {
       final network = await _api.getNetwork(orgId, networkId);
       if (!enabled) return;
       selected.value = network;
+      if (Get.isRegistered<ConcurrentSession>() && network.cidrV4.isNotEmpty) {
+        try {
+          Get.find<ConcurrentSession>().attachNetwork(
+            networkId: network.id,
+            prefixes: [network.cidrV4],
+          );
+        } on RouteOwnershipException catch (e) {
+          detailError.value = e.message;
+        }
+      }
     } catch (e) {
       detailError.value = _errorText(e);
     } finally {

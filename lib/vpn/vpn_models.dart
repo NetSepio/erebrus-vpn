@@ -7,6 +7,7 @@ import '../platform/platform_capabilities.dart';
 import 'gateway_http.dart';
 import 'egress_ip_probe.dart';
 import 'local_proxy_access.dart';
+import 'concurrent_route_plan.dart';
 import 'pq/pq_models.dart';
 
 /// User-facing connection modes shown in the UI.
@@ -718,6 +719,10 @@ class SingboxConfigBuilder {
     /// One explicit inbound share. Null shares nothing.
     TunnelShare? share,
 
+    /// Extra private networks on this same TUN. Null leaves the public VPN
+    /// route table unchanged.
+    ConcurrentRoutePlan? concurrent,
+
     /// "Detailed tunnel logs": sing-box logs at `info`, one line per
     /// connection with its destination, even in a release build.
     bool verboseLogs = false,
@@ -728,10 +733,10 @@ class SingboxConfigBuilder {
     var config = transport == Transport.wireguard
         ? _buildDirectWireGuard(bundle: bundle, clientPrivateKey: clientPrivateKey,
             useSystemTunnel: useSystemTunnel, resolvedHosts: resolvedHosts,
-            allowLan: allowLan, share: share)
+            allowLan: allowLan, share: share, concurrent: concurrent)
         : _buildStealth(bundle: bundle, transport: transport, clientPrivateKey: clientPrivateKey,
             useSystemTunnel: useSystemTunnel, resolvedHosts: resolvedHosts,
-            allowLan: allowLan, share: share);
+            allowLan: allowLan, share: share, concurrent: concurrent);
     if (!useSystemTunnel) config = _withClashApi(config);
     config['log'] = {'level': tunnelLogLevel(verbose: verboseLogs)};
     if (bundle.installsSealedPsk) {
@@ -756,6 +761,7 @@ class SingboxConfigBuilder {
     Map<String, String>? resolvedHosts,
     bool allowLan = false,
     TunnelShare? share,
+    ConcurrentRoutePlan? concurrent,
   }) {
     final (host, port) = _splitHostPort(bundle.endpoint);
     final peerHost = _peerHost(host, resolvedHosts);
@@ -767,12 +773,14 @@ class SingboxConfigBuilder {
         wgTag: wgEndpointTag,
         tunInbound: useSystemTunnel,
         bootstrapDomains: [if (host.isNotEmpty && !_isIpLiteral(host)) host],
+        concurrent: concurrent,
       ),
       'inbounds': _inbounds(includeTun: useSystemTunnel, allowLan: allowLan),
       'outbounds': [
         {'type': 'direct', 'tag': 'direct'},
       ],
       'endpoints': [
+        ...?concurrent?.endpointMaps(),
         {
           'type': 'wireguard',
           'tag': wgEndpointTag,
@@ -796,6 +804,7 @@ class SingboxConfigBuilder {
         wgServerHost: peerHost,
         allowLan: allowLan,
         share: share,
+        concurrent: concurrent,
       ),
     };
   }
@@ -809,6 +818,7 @@ class SingboxConfigBuilder {
     Map<String, String>? resolvedHosts,
     bool allowLan = false,
     TunnelShare? share,
+    ConcurrentRoutePlan? concurrent,
   }) {
     final profile =
         jsonDecode(jsonEncode(bundle.singboxProfile)) as Map<String, dynamic>;
@@ -893,9 +903,10 @@ class SingboxConfigBuilder {
         wgTag: wgEndpointTag,
         tunInbound: useSystemTunnel,
         bootstrapDomains: bootstrapDomains.toList(),
+        concurrent: concurrent,
       ),
       'inbounds': _inbounds(includeTun: useSystemTunnel, allowLan: allowLan),
-      'endpoints': endpoints,
+      'endpoints': [...?concurrent?.endpointMaps(), ...endpoints],
       'outbounds': outbounds,
       'route': _route(
         finalTag: wgEndpointTag,
@@ -903,6 +914,7 @@ class SingboxConfigBuilder {
         extraRules: extraRules,
         allowLan: allowLan,
         share: share,
+        concurrent: concurrent,
       ),
     };
   }
@@ -989,6 +1001,7 @@ class SingboxConfigBuilder {
     required String wgTag,
     required bool tunInbound,
     List<String> bootstrapDomains = const [],
+    ConcurrentRoutePlan? concurrent,
   }) {
     // Native TUN: bootstrap resolver on the underlying network so peer
     // hostnames can be resolved before the WireGuard endpoint is up.
@@ -996,7 +1009,10 @@ class SingboxConfigBuilder {
       {'tag': 'dns-direct', 'address': dnsBootstrapServer, 'detour': 'direct'},
       {'tag': 'dns-remote', 'address': remoteServer, 'detour': wgTag},
     ];
+    final privateServer = concurrent?.privateDnsServer();
+    final privateRule = concurrent?.privateDnsRule();
     final rules = <Map<String, dynamic>>[
+      ?privateRule,
       for (final domain in bootstrapDomains)
         if (domain.isNotEmpty)
           {
@@ -1005,7 +1021,10 @@ class SingboxConfigBuilder {
           },
     ];
     return {
-      'servers': servers,
+      'servers': [
+        ...servers,
+        ?privateServer,
+      ],
       if (rules.isNotEmpty) 'rules': rules,
       'final': 'dns-remote',
       'strategy': 'prefer_ipv4',
@@ -1106,6 +1125,7 @@ class SingboxConfigBuilder {
     String? wgServerHost,
     bool allowLan = false,
     TunnelShare? share,
+    ConcurrentRoutePlan? concurrent,
   }) {
     final rules = <Map<String, dynamic>>[
       if (share != null)
@@ -1120,6 +1140,7 @@ class SingboxConfigBuilder {
         'action': 'reject',
       },
       {'protocol': 'dns', 'action': 'hijack-dns'},
+      ...?concurrent?.pinnedRouteRules(),
       {
         'ip_cidr': ['127.0.0.0/8'],
         'outbound': 'direct',
@@ -1140,12 +1161,14 @@ class SingboxConfigBuilder {
     List<Map<String, dynamic>> extraRules = const [],
     bool allowLan = false,
     TunnelShare? share,
+    ConcurrentRoutePlan? concurrent,
   }) => {
     'rules': [
       ..._localRouteRules(
         wgServerHost: wgServerHost,
         allowLan: allowLan,
         share: share,
+        concurrent: concurrent,
       ),
       ...extraRules,
     ],
