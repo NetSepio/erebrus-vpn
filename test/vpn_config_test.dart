@@ -298,4 +298,125 @@ void main() {
     expect(bypass['domain'], ['us01.erebrus.io']);
     expect(bypass.containsKey('ip_cidr'), isFalse);
   });
+
+  test('unsolicited tunnel ingress is rejected after the handshake bypass', () {
+    final b = CredentialBundle.fromJson(jsonDecode(_bundleJson));
+    for (final transport in Transport.values) {
+      final rules = _routeRules(
+        SingboxConfigBuilder.build(
+          bundle: b,
+          transport: transport,
+          clientPrivateKey: 'PRIV',
+        ),
+      );
+      final rejectAt = _rejectIndex(rules);
+      expect(rejectAt, greaterThanOrEqualTo(0), reason: transport.name);
+      expect(rules[rejectAt], {
+        'inbound': [SingboxConfigBuilder.wgEndpointTag],
+        'action': 'reject',
+      }, reason: transport.name);
+      final loopbackAt = _ipCidrIndex(rules, '127.0.0.0/8');
+      expect(loopbackAt, greaterThan(rejectAt), reason: transport.name);
+      expect(rules[loopbackAt]['outbound'], 'direct', reason: transport.name);
+      expect(
+        rules.any((r) => r['outbound'] == 'direct' && r.containsKey('inbound')),
+        isFalse,
+        reason: transport.name,
+      );
+      // This bundle's dial host is a public literal, so the bypass stays first.
+      expect(rules.first['ip_cidr'], ['203.0.113.10/32'], reason: transport.name);
+      expect(rules.first['outbound'], 'direct', reason: transport.name);
+    }
+  });
+
+  test('a loopback wireguard host still gets no handshake bypass', () {
+    final json = jsonDecode(_bundleJson) as Map<String, dynamic>;
+    (json['wireguard'] as Map)['endpoint'] = '127.0.0.1:51820';
+    final rules = _routeRules(
+      SingboxConfigBuilder.build(
+        bundle: CredentialBundle.fromJson(json),
+        transport: Transport.wireguard,
+        clientPrivateKey: 'PRIV',
+      ),
+    );
+    expect(rules.first, {
+      'inbound': [SingboxConfigBuilder.wgEndpointTag],
+      'action': 'reject',
+    });
+    expect(
+      rules.any(
+        (r) =>
+            r['outbound'] == 'direct' &&
+            r['ip_cidr'] is List &&
+            (r['ip_cidr'] as List).length == 1 &&
+            (r['ip_cidr'] as List).single != '127.0.0.0/8',
+      ),
+      isFalse,
+    );
+  });
+
+  test('one share is the only inbound direct and sits ahead of the reject', () {
+    const peer = '100.64.0.9/32';
+    const port = 8080;
+    const otherPort = 8081;
+    final b = CredentialBundle.fromJson(jsonDecode(_bundleJson));
+    final rules = _routeRules(
+      SingboxConfigBuilder.build(
+        bundle: b,
+        transport: Transport.wireguard,
+        clientPrivateKey: 'PRIV',
+        allowLan: true,
+        share: const TunnelShare(peerCidr: peer, port: port),
+      ),
+    );
+    expect(rules.first, {
+      'ip_cidr': ['203.0.113.10/32'],
+      'outbound': 'direct',
+    });
+    final rejectAt = _rejectIndex(rules);
+    final shareRule = rules[rejectAt - 1];
+    expect(shareRule, {
+      'inbound': [SingboxConfigBuilder.wgEndpointTag],
+      'source_ip_cidr': [peer],
+      'port': [port],
+      'outbound': 'direct',
+    });
+    expect(shareRule['port'], [port]);
+    expect(shareRule['source_ip_cidr'], [peer]);
+    expect(shareRule.containsKey('port_range'), isFalse);
+    expect(
+      rules.where((r) => r['outbound'] == 'direct' && r.containsKey('inbound')),
+      [shareRule],
+    );
+    final ports = [
+      for (final r in rules)
+        if (r.containsKey('port') || r.containsKey('port_range'))
+          r['port'] ?? r['port_range'],
+    ];
+    expect(ports, [
+      [port],
+    ]);
+    expect(jsonEncode(rules), isNot(contains('$otherPort')));
+    expect(_ipCidrIndex(rules, '127.0.0.0/8'), greaterThan(rejectAt));
+    final lanAt = rules.indexWhere((r) => r['ip_is_private'] == true);
+    expect(lanAt, greaterThan(rejectAt));
+    expect(rules[lanAt]['outbound'], 'direct');
+  });
 }
+
+List<Map<String, dynamic>> _routeRules(Map<String, dynamic> cfg) =>
+    ((cfg['route'] as Map)['rules'] as List).cast<Map<String, dynamic>>();
+
+int _rejectIndex(List<Map<String, dynamic>> rules) => rules.indexWhere(
+  (r) =>
+      r['action'] == 'reject' &&
+      r['inbound'] is List &&
+      (r['inbound'] as List).length == 1 &&
+      (r['inbound'] as List).single == SingboxConfigBuilder.wgEndpointTag,
+);
+
+int _ipCidrIndex(List<Map<String, dynamic>> rules, String cidr) =>
+    rules.indexWhere((r) {
+      final v = r['ip_cidr'];
+      return v is List && v.length == 1 && v.single == cidr;
+    });
