@@ -65,8 +65,9 @@ flutter run            # arm64 device — can establish a tunnel
 
 > Android is restricted to `arm64-v8a`.
 
-CI (`.github/workflows/ci.yml`) builds the macOS and iOS apps unsigned on
-every pull request. It caches each `Libbox.xcframework` under a key made from
+CI (`.github/workflows/ci.yml`) builds the macOS app unsigned on every
+pull request. Unsigned iOS is left out, because GitHub's hosted macOS
+runners often fail to start that job. It caches each `Libbox.xcframework` under a key made from
 `scripts/libbox-common.sh`, `scripts/patches`, that platform's build script and
 the Go version, so changing a pin or a patch rebuilds libbox. The job also fails if the
 `ErebrusTunnel.appex` extension is not embedded in the app. Signed Apple

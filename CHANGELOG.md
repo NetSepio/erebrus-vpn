@@ -4,6 +4,8 @@
 
 The app can carry private network prefixes beside one Internet exit. Private networks stay off until the Private networks setting is turned on, or the build is compiled with `--dart-define=EREBRUS_PRIVATE_NETWORKS=true`. Internet VPN is unchanged either way. The bundled sing-box pin stays v1.11.15.
 
+Pull request checks build the unsigned macOS app and skip unsigned iOS. GitHub's hosted macOS runners were failing to start the iOS job and marking the pull request red.
+
 ## 1.1.2+16 — 2026-12-18
 
 ### TL;DR
