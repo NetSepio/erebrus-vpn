@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — private prefixes beside one Internet exit
+
+The app can carry private network prefixes beside one Internet exit. Private networks stay off until the Private networks setting is turned on, or the build is compiled with `--dart-define=EREBRUS_PRIVATE_NETWORKS=true`. Internet VPN is unchanged either way. The bundled sing-box pin stays v1.11.15.
+
 ## 1.1.2+16 — 2026-12-18
 
 ### TL;DR
