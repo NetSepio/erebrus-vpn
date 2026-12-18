@@ -14,6 +14,8 @@ import 'gateway_client.dart';
 import 'gateway_controller.dart';
 import 'gateway_errors.dart';
 import 'gateway_http.dart';
+import 'private_network_controller.dart';
+import 'private_network_flag.dart';
 import 'pq/pq_models.dart';
 import 'pq/pq_services.dart';
 import 'egress_ip_probe.dart';
@@ -927,6 +929,9 @@ class VpnController extends GetxController with WidgetsBindingObserver {
                 resolvedHosts: resolvedHosts,
                 allowLan: _allowLan,
                 verboseLogs: _verboseLogs,
+                // Null unless the user explicitly shared one peer and one port.
+                // The private-network client is not called on this path.
+                share: _explicitShare,
               );
               if (i > 0 || holding) {
                 // The swap: the held tunnel goes only now.
@@ -1582,6 +1587,18 @@ class VpnController extends GetxController with WidgetsBindingObserver {
   bool get _verboseLogs =>
       Get.isRegistered<AppSettingsController>() &&
       Get.find<AppSettingsController>().verboseTunnelLogs.value;
+
+  /// One explicit inbound share, or null. Connect does not call the
+  /// private-network client. A share is used only after that control builds
+  /// one [TunnelShare] while the flag is on.
+  TunnelShare? get _explicitShare {
+    if (!Get.isRegistered<PrivateNetworkController>()) return null;
+    final setting =
+        Get.isRegistered<AppSettingsController>() &&
+        Get.find<AppSettingsController>().privateNetworks.value;
+    if (!privateNetworksEnabled(setting: setting)) return null;
+    return Get.find<PrivateNetworkController>().share.value;
+  }
 
   SplitTunnelConfig _splitTunnelConfig() {
     if (!Get.isRegistered<AppSettingsController>()) {
