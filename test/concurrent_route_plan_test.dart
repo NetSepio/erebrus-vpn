@@ -13,7 +13,7 @@ void main() {
     peerPublicKey: 'cHVibGljLWtleS1iYXNlNjQ=',
     endpointHost: '203.0.113.10',
     endpointPort: 51820,
-    clientPrivateKey: 'cHJpdmF0ZS1rZXk=',
+    clientPrivateKey: 'PRIV',
     address: '100.96.1.2/32',
   );
 
@@ -106,7 +106,7 @@ void main() {
     final config = SingboxConfigBuilder.build(
       bundle: _bundle(),
       transport: Transport.wireguard,
-      clientPrivateKey: 'Y2xpZW50LWtleQ==',
+      clientPrivateKey: 'PRIV',
       concurrent: plan,
     );
     final rules = (config['route'] as Map)['rules'] as List;

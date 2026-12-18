@@ -6,7 +6,7 @@ import 'package:erebrus_vpn/vpn/wireguard_peer_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  const key = 'cGVlci1wdWJsaWMta2V5LWJhc2U2NA==';
+  const key = 'YQ==';
 
   test('mesh off does not change peers or restart a tunnel', () async {
     final runtime = RecordingInnerMeshRuntime();
@@ -64,7 +64,7 @@ void main() {
     final added = await manager.add(
       publicKey: key,
       grant: signed,
-      innerPrivateKey: 'aW5uZXItcHJpdmF0ZQ==',
+      innerPrivateKey: 'inner',
     );
     expect(added.applied, isTrue);
     expect(runtime.generation, 1);
@@ -103,7 +103,7 @@ void main() {
       (await manager.add(
         publicKey: key,
         grant: expired,
-        innerPrivateKey: 'aW5uZXItcHJpdmF0ZQ==',
+        innerPrivateKey: 'inner',
       )).applied,
       isFalse,
     );
