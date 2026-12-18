@@ -21,6 +21,9 @@ version: 1.1.2+16
 environment:
   sdk: ^3.12.2
 
+executables:
+  erebrus-headless: erebrus_headless
+
 # Dependencies specify other packages that your package needs in order to work.
 # To automatically upgrade your package dependencies to the latest versions
 # consider running `flutter pub upgrade --major-versions`. Alternatively,
