@@ -3,8 +3,8 @@
 # Build the sing-box mobile core (libbox) into android/app/libs/libbox.aar,
 # with the Erebrus Quantum bridge (native/erebruspq) bound into the same aar.
 #
-# Prereqs: Go 1.25–1.26 (1.27 cannot link sing-box v1.11.15; the bridge needs
-# 1.25), Android NDK
+# Prereqs: Go 1.26+ (sing-box v1.14.9) and the Android NDK. The bridge needs
+# Go 1.25+. The unresolved-symbol check below still rejects a bad link.
 # (matching app build.gradle ndkVersion), gomobile. Run from the repo root:
 #   ./scripts/build-libbox.sh
 #
@@ -45,8 +45,8 @@ gomobile bind -v \
   -o "$OUT_DIR/libbox.aar" \
   ./experimental/libbox "${EREBRUSPQ_PKG}"
 
-# A //go:linkname the toolchain cannot resolve (sing-box v1.11 with Go 1.27) is
-# left as an undefined dynamic symbol, and only fails when Android loads it.
+# A //go:linkname the toolchain cannot resolve is left as an undefined dynamic
+# symbol, and only fails when Android loads it. Reject that archive.
 unzip -p "$OUT_DIR/libbox.aar" jni/arm64-v8a/libgojni.so > "$WORK/libgojni.so"
 NM="$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-nm)"
 unresolved="$("$NM" -D -u "$WORK/libgojni.so" | grep -vE ' U [A-Za-z_][A-Za-z0-9_]*(@.*)?$' || true)"

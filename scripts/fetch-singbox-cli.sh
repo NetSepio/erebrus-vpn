@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Download sing-box CLI binaries for desktop packaging.
+# Build sing-box CLI binaries from the pinned source for desktop packaging.
+# Upstream release archives are not downloaded.
 # Usage:
 #   ./scripts/fetch-singbox-cli.sh           # current host arch
 #   ./scripts/fetch-singbox-cli.sh all       # macOS arm64+amd64, linux, windows

@@ -7,7 +7,7 @@ From "just cloned" to "connected to a VPN", in order.
 - **Flutter** (stable) — `flutter doctor` should be all green for the platforms
   you target. See https://docs.flutter.dev/get-started/install.
 - For Android: Android Studio + an SDK + an arm64 device or emulator.
-- For the native tunnel build (step 3): **Go 1.25 or 1.26** and the **Android NDK**. The post-quantum bridge needs 1.25. Go 1.27 cannot link sing-box v1.11.15 (the app crashes when connecting); `build-libbox.sh` rejects such a build. With a newer Go installed, prefix the build scripts with `GOTOOLCHAIN=go1.26.11`.
+- For the native tunnel build (step 3): **Go 1.26 or newer** and the **Android NDK**. The post-quantum bridge needs Go 1.25. The Apple erebruspq library still requires Go 1.25 or 1.26 (`GOTOOLCHAIN=go1.26.11 ./scripts/build-erebruspq-apple.sh`). sing-box is pinned to v1.14.9. `build-libbox.sh` still rejects an archive that has unresolved Go symbols. Desktop CLI builds use `./scripts/build-singbox-cli.sh` and do not download upstream release archives.
 
 ## 2. Run the app (UI only)
 

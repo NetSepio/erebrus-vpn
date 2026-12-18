@@ -1,10 +1,30 @@
 # U — engine audit
 
-Retarget of the client pin from v1.11.15 to v1.14.9 was tried and stopped. Both local patches fail `git apply` on that tree, and the failures are not line-offset mismatches. The pin stayed at v1.11.15 (`bc35aca01704497c179da1a03e45ad8e32f1a51b`). No native rebuild. The host Go is `go1.27.5`, which `docs/BUILD.md` says cannot link sing-box v1.11.15. `build-libbox.sh` was not run.
+## Current pin
 
-## Upgrade attempt (v1.14.9) — blocked
+`scripts/libbox-common.sh` pins sing-box `v1.14.9` at `45705f2fd5aaece9b64ee55802b5ec04e658c6a0`. `scripts/patches/sing-box.patch` is a new diff against that commit: it publishes the WireGuard device before `IpcSet` and does not touch `box.go`. `git apply --check` of that file on a clean checkout of the commit succeeded. `scripts/patches/wireguard-go.patch` has no diff. `Device.Close` in `github.com/sagernet/wireguard-go v0.0.8-0.20261125120826-afd160a056dc` already locks `state` before `ipcMutex`. `patch_wireguard_go` skips `git apply` when the file has no `diff --git` line.
 
-`scripts/libbox-common.sh` still sets `SING_BOX_VERSION` to `v1.11.15` and `SING_BOX_COMMIT` to `bc35aca01704497c179da1a03e45ad8e32f1a51b`. `scripts/singbox-runtime.cmake` still pins desktop CLI `1.11.15` and its SHA256 list. The patch files were not rewritten. Release `LIBBOX_TAGS` stay `with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api`, with no `with_tailscale`.
+`LIBBOX_TAGS` stay `with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api`. Upstream `release/DEFAULT_BUILD_TAGS` and `release/DEFAULT_BUILD_TAGS_OTHERS` at this commit include `with_tailscale`, so `scripts/singbox-runtime.cmake` no longer downloads those archives. `scripts/build-singbox-cli.sh` compiles the CLI from the patched tree.
+
+A host build of `./cmd/sing-box` from the patched tree with those tags completed:
+
+```
+sing-box version unknown
+Environment: go1.27.5 darwin/arm64
+Tags: with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api
+Revision: 45705f2fd5aaece9b64ee55802b5ec04e658c6a0
+CGO: disabled
+```
+
+`go version -m` on that binary printed no `tailscale`, `headscale`, or `netbird` module. The binary contains the stub text `Tailscale is not included in this build`, from `include/tailscale_stub.go` (`//go:build !with_tailscale`). The version string was `unknown` because that one-off command did not set `-X github.com/sagernet/sing-box/constant.Version`. The script sets it to `1.14.9`.
+
+Not run: `build-libbox.sh`, `build-libbox-ios.sh`, `build-libbox-macos.sh`, gomobile, Android NDK, and `sing-box check` of a generated client config. No phone or desktop tunnel was started. The unresolved-symbol check in `build-libbox.sh` remains and has not been executed against a v1.14.9 archive.
+
+## First upgrade attempt — old patches did not apply
+
+The first retarget stopped because the v1.11.15 patch files do not apply on v1.14.9. Those files were replaced rather than left as the pin. The notes below are that failed apply, not the current tree.
+
+`scripts/libbox-common.sh` at that time set `SING_BOX_VERSION` to `v1.11.15` and `SING_BOX_COMMIT` to `bc35aca01704497c179da1a03e45ad8e32f1a51b`. `scripts/singbox-runtime.cmake` pinned desktop CLI `1.11.15` and its SHA256 list. Release `LIBBOX_TAGS` were already `with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api`, with no `with_tailscale`.
 
 The build applies patches with `git apply` (`prepare_singbox_source` and `patch_wireguard_go` in `scripts/libbox-common.sh`). The same command was run against a checkout of tag `v1.14.9` at `45705f2fd5aaece9b64ee55802b5ec04e658c6a0`, and against wireguard-go `afd160a056dc45a17d04fad4c4647fa7144f00c5`. That commit is the one in this sing-box `go.mod` / `go.sum` line: `github.com/sagernet/wireguard-go v0.0.8-0.20261125120826-afd160a056dc`.
 
@@ -65,24 +85,22 @@ func (device *Device) Close() {
 
 `patch --dry-run -p1` (without `--batch`) reports `Reversed (or previously applied) patch detected`. That is not a forward apply. `patch --batch` would assume `-R` and swap the locks back. The build's `git apply` would fail.
 
-The v1.11.15 pin and both patch files were left unchanged.
-
 ## Pinned client engine
 
 | Pin | Where | Value |
 |---|---|---|
-| Version | `scripts/libbox-common.sh` `SING_BOX_VERSION` | `v1.11.15` |
-| Commit | same file, `SING_BOX_COMMIT` | `bc35aca01704497c179da1a03e45ad8e32f1a51b` |
+| Version | `scripts/libbox-common.sh` `SING_BOX_VERSION` | `v1.14.9` |
+| Commit | same file, `SING_BOX_COMMIT` | `45705f2fd5aaece9b64ee55802b5ec04e658c6a0` |
 | gomobile / gobind | same file | `v0.0.0-20260611195102-4dd8f1dbf5d2` |
 | libbox tags | `LIBBOX_TAGS` default | `with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api` |
 | NDK | `NDK_VERSION` | `28.2.13676358` |
 | Apple minimums | same file | macOS 11.0, iOS 15.0 |
-| Desktop CLI | `scripts/singbox-runtime.cmake` | version string `1.11.15`, per-platform SHA256, download of the upstream release archive |
+| Desktop CLI | `scripts/build-singbox-cli.sh` via `scripts/singbox-runtime.cmake` | patched source, same tags, no upstream archive |
 | Flutter | `.github/workflows/ci.yml` | `3.47.7` |
 
-`prepare_singbox_source` clones SagerNet/sing-box, checks out `SING_BOX_COMMIT`, and applies the two patches. `fetch-singbox-cli.sh` does not apply them. Android, iOS, and macOS libbox are the patched source. Windows and Linux ship the upstream CLI. `SING_BOX_VERSION` on the CLI fetch refuses a different version; it does not rebuild from the commit.
+`prepare_singbox_source` clones SagerNet/sing-box, checks out `SING_BOX_COMMIT`, applies `sing-box.patch`, and skips the wireguard-go patch when it has no diff. `fetch-singbox-cli.sh` calls the same source build. Android, iOS, and macOS libbox are still produced by the gomobile scripts from that source. Those scripts were not run for this pin. Windows and Linux no longer ship the upstream CLI.
 
-The v1.11.15 source tree is not in the checkout and not under `~/go/pkg/mod/github.com/sagernet/sing-box@*`. The module cache has `sing-box@v1.14.0` and `sing-box@v1.14.9` only. Those are not the client pin and not a node lock. This repo has no node-engine version file. "Node engine 1.14.9" is not established here.
+The client pin is now the v1.14.9 commit above. This repo still has no node-engine version file, so the node binary's engine was not re-checked in this change. The module cache also has `sing-box@v1.14.0`.
 
 One already-downloaded binary was asked for its version string, not started as a tunnel:
 
