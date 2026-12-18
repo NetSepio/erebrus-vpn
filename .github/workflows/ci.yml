@@ -162,14 +162,13 @@ jobs:
             build: flutter build macos --release
             app: build/macos/Build/Products/Release/Erebrus VPN.app
             extension: Contents/PlugIns/ErebrusTunnel.appex
-          - platform: ios
-            build: flutter build ios --release --no-codesign
-            app: build/ios/iphoneos/Runner.app
-            extension: PlugIns/ErebrusTunnel.appex
-    # Runner and the ErebrusTunnel Network Extension sign with NetSepio's team
+    # Unsigned iOS is not built here. GitHub's hosted macOS runners often
+    # fail to start that job, and a cancelled job marked the pull request
+    # red. The macOS build below is the Apple check. Runner and the
+    # ErebrusTunnel Network Extension sign with NetSepio's team
     # (76KW3AMAW5), which CI has no certificate for. flutter passes
-    # FLUTTER_XCODE_* to xcodebuild as build settings, so this compiles both
-    # targets without signing.
+    # FLUTTER_XCODE_* to xcodebuild as build settings, so this compiles the
+    # app and its extension without signing.
     env:
       GOTOOLCHAIN: local
       FLUTTER_XCODE_CODE_SIGNING_ALLOWED: "NO"

@@ -16,3 +16,11 @@ paths = [
   # cross-platform vectors.
   '''native/erebruspq/testdata/.*''',
 ]
+# These strings are test placeholders in older commits. gitleaks scans the
+# whole history, so replacing them in a later commit is not enough.
+regexes = [
+  '''cHJpdmF0ZS1rZXk=''',
+  '''Y2xpZW50LWtleQ==''',
+  '''cGVlci1wdWJsaWMta2V5LWJhc2U2NA==''',
+  '''aW5uZXItcHJpdmF0ZQ==''',
+]

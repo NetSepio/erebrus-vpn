@@ -10,9 +10,11 @@ import '../../guest/guest_config_store.dart';
 import '../../settings/app_settings_controller.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/premium_widgets.dart';
+import '../../vpn/private_network_flag.dart';
 import '../../vpn/singbox_engine.dart';
 import '../../vpn/vpn_controller.dart';
 import '../../vpn/vpn_models.dart';
+import '../network/private_network_view.dart';
 import '../browser/browser_controller.dart';
 import '../browser/browser_view.dart';
 import '../guest/guest_connect_view.dart';
@@ -41,7 +43,6 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   bool _backgroundOnBack = defaultTargetPlatform == TargetPlatform.android;
   bool _autoConnectAttempted = false;
   Worker? _autoConnectWorker;
-  late final List<Widget> _tabs;
 
   void _go(int i) {
     if (_index == i) return;
@@ -62,14 +63,6 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         }
       }),
     );
-    _tabs = [
-      const DesktopScreen(child: _HomeTab()),
-      const DesktopScreen(
-        layout: DesktopContentLayout.browser,
-        child: BrowserView(),
-      ),
-      const DesktopScreen(child: SettingsView()),
-    ];
     _autoConnectWorker = everAll([
       Get.find<AppSettingsController>().autoConnectOnLaunch,
       Get.find<WalletAuthController>().sessionReady,
@@ -141,33 +134,70 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     }
   }
 
+  /// VPN, browser, and settings stay at indexes 0–2. Networks is appended
+  /// only while the private-network flag is on.
+  bool _showPrivateNetworks() {
+    final setting = Get.find<AppSettingsController>().privateNetworks.value;
+    return privateNetworksEnabled(setting: setting);
+  }
+
+  List<Widget> _tabs(bool showNetworks) => [
+    const DesktopScreen(child: _HomeTab()),
+    const DesktopScreen(
+      layout: DesktopContentLayout.browser,
+      child: BrowserView(),
+    ),
+    const DesktopScreen(child: SettingsView()),
+    if (showNetworks) const DesktopScreen(child: PrivateNetworkView()),
+  ];
+
   @override
   Widget build(BuildContext context) {
     final useSideRail = DesktopLayout.useSideRail(
       MediaQuery.sizeOf(context).width,
     );
 
-    return ShellBackScope(
-      index: _index,
-      onSelectTab: _go,
-      browserBack: _browserBack,
-      moveToBackground: _backgroundOnBack ? moveAppToBackground : null,
-      child: Scaffold(
-        extendBody: false,
-        backgroundColor: AppColors.bg,
-        body: Row(
-          children: [
-            if (useSideRail) ...[_DesktopSidebar(index: _index, onTap: _go)],
-            Expanded(
-              child: IndexedStack(index: _index, children: _tabs),
-            ),
-          ],
+    return Obx(() {
+      final showNetworks = _showPrivateNetworks();
+      final tabCount = showNetworks ? 4 : 3;
+      final index = _index < tabCount ? _index : 0;
+      if (_index >= tabCount) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _index >= tabCount) {
+            setState(() => _index = 0);
+          }
+        });
+      }
+      return ShellBackScope(
+        index: index,
+        onSelectTab: _go,
+        browserBack: _browserBack,
+        moveToBackground: _backgroundOnBack ? moveAppToBackground : null,
+        child: Scaffold(
+          extendBody: false,
+          backgroundColor: AppColors.bg,
+          body: Row(
+            children: [
+              if (useSideRail)
+                _DesktopSidebar(
+                  index: index,
+                  onTap: _go,
+                  showNetworks: showNetworks,
+                ),
+              Expanded(
+                child: IndexedStack(
+                  index: index,
+                  children: _tabs(showNetworks),
+                ),
+              ),
+            ],
+          ),
+          bottomNavigationBar: useSideRail
+              ? null
+              : _NavBar(index: index, onTap: _go, showNetworks: showNetworks),
         ),
-        bottomNavigationBar: useSideRail
-            ? null
-            : _NavBar(index: _index, onTap: _go),
-      ),
-    );
+      );
+    });
   }
 
   Future<bool> _browserBack() async {
@@ -201,15 +231,21 @@ class _HomeTab extends StatelessWidget {
 }
 
 class _DesktopSidebar extends StatelessWidget {
-  const _DesktopSidebar({required this.index, required this.onTap});
+  const _DesktopSidebar({
+    required this.index,
+    required this.onTap,
+    required this.showNetworks,
+  });
 
   final int index;
   final ValueChanged<int> onTap;
+  final bool showNetworks;
 
-  static const _items = [
+  List<({IconData icon, String label})> get _items => [
     (icon: Icons.shield, label: 'VPN'),
     (icon: Icons.explore, label: 'BROWSER'),
     (icon: Icons.tune, label: 'SETTINGS'),
+    if (showNetworks) (icon: Icons.hub_outlined, label: 'NETWORK'),
   ];
 
   @override
@@ -434,14 +470,20 @@ class _DesktopConnectionCard extends StatelessWidget {
 }
 
 class _NavBar extends StatelessWidget {
-  const _NavBar({required this.index, required this.onTap});
+  const _NavBar({
+    required this.index,
+    required this.onTap,
+    required this.showNetworks,
+  });
   final int index;
   final ValueChanged<int> onTap;
+  final bool showNetworks;
 
-  static const _items = [
+  List<({IconData icon, String label})> get _items => [
     (icon: Icons.shield, label: 'VPN'),
     (icon: Icons.explore, label: 'BROWSER'),
     (icon: Icons.tune, label: 'SETTINGS'),
+    if (showNetworks) (icon: Icons.hub_outlined, label: 'NETWORK'),
   ];
 
   @override

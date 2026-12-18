@@ -19,9 +19,11 @@ import 'view/auth/desktop_auth_host.dart';
 import 'view/auth/reown_host.dart';
 import 'view/root_view.dart';
 import 'view/browser/browser_controller.dart';
+import 'vpn/concurrent_session.dart';
 import 'vpn/gateway_controller.dart';
 import 'vpn/local_proxy_access.dart';
 import 'vpn/pq/pq_services.dart';
+import 'vpn/private_network_controller.dart';
 import 'vpn/vpn_controller.dart';
 
 Future<void> main() async {
@@ -65,6 +67,8 @@ Future<void> main() async {
       .detectDevice()
       .timeout(const Duration(seconds: 2), onTimeout: () {});
   Get.put(GatewayController(), permanent: true);
+  Get.put(PrivateNetworkController(), permanent: true);
+  Get.put(ConcurrentSession(), permanent: true);
 
   // Nothing past this point blocks the first frame. The session restore sets
   // `sessionReady`, which RootView covers with the splash, and the node and

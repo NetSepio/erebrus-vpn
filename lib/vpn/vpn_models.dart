@@ -7,6 +7,7 @@ import '../platform/platform_capabilities.dart';
 import 'gateway_http.dart';
 import 'egress_ip_probe.dart';
 import 'local_proxy_access.dart';
+import 'concurrent_route_plan.dart';
 import 'pq/pq_models.dart';
 
 /// User-facing connection modes shown in the UI.
@@ -561,6 +562,18 @@ class CredentialBundle {
   }
 }
 
+/// One peer prefix and one destination port allowed in from the tunnel.
+/// [SingboxConfigBuilder.build] takes this only when the caller passes it.
+class TunnelShare {
+  const TunnelShare({required this.peerCidr, required this.port});
+
+  /// Matched as `source_ip_cidr`: the peer that arrived on `wg-out`.
+  final String peerCidr;
+
+  /// The one destination port [peerCidr] may reach.
+  final int port;
+}
+
 /// Builds the sing-box configuration the on-device engine runs, from a
 /// credential bundle, a chosen transport, and the client's locally-held
 /// WireGuard private key. WireGuard is always the endpoint; stealth transports
@@ -703,6 +716,13 @@ class SingboxConfigBuilder {
     /// private destinations `direct`. False is a strict full tunnel.
     bool allowLan = false,
 
+    /// One explicit inbound share. Null shares nothing.
+    TunnelShare? share,
+
+    /// Extra private networks on this same TUN. Null leaves the public VPN
+    /// route table unchanged.
+    ConcurrentRoutePlan? concurrent,
+
     /// "Detailed tunnel logs": sing-box logs at `info`, one line per
     /// connection with its destination, even in a release build.
     bool verboseLogs = false,
@@ -713,10 +733,10 @@ class SingboxConfigBuilder {
     var config = transport == Transport.wireguard
         ? _buildDirectWireGuard(bundle: bundle, clientPrivateKey: clientPrivateKey,
             useSystemTunnel: useSystemTunnel, resolvedHosts: resolvedHosts,
-            allowLan: allowLan)
+            allowLan: allowLan, share: share, concurrent: concurrent)
         : _buildStealth(bundle: bundle, transport: transport, clientPrivateKey: clientPrivateKey,
             useSystemTunnel: useSystemTunnel, resolvedHosts: resolvedHosts,
-            allowLan: allowLan);
+            allowLan: allowLan, share: share, concurrent: concurrent);
     if (!useSystemTunnel) config = _withClashApi(config);
     config['log'] = {'level': tunnelLogLevel(verbose: verboseLogs)};
     if (bundle.installsSealedPsk) {
@@ -740,6 +760,8 @@ class SingboxConfigBuilder {
     bool useSystemTunnel = true,
     Map<String, String>? resolvedHosts,
     bool allowLan = false,
+    TunnelShare? share,
+    ConcurrentRoutePlan? concurrent,
   }) {
     final (host, port) = _splitHostPort(bundle.endpoint);
     final peerHost = _peerHost(host, resolvedHosts);
@@ -751,12 +773,14 @@ class SingboxConfigBuilder {
         wgTag: wgEndpointTag,
         tunInbound: useSystemTunnel,
         bootstrapDomains: [if (host.isNotEmpty && !_isIpLiteral(host)) host],
+        concurrent: concurrent,
       ),
       'inbounds': _inbounds(includeTun: useSystemTunnel, allowLan: allowLan),
       'outbounds': [
         {'type': 'direct', 'tag': 'direct'},
       ],
       'endpoints': [
+        ...?concurrent?.endpointMaps(),
         {
           'type': 'wireguard',
           'tag': wgEndpointTag,
@@ -779,6 +803,8 @@ class SingboxConfigBuilder {
         finalTag: wgEndpointTag,
         wgServerHost: peerHost,
         allowLan: allowLan,
+        share: share,
+        concurrent: concurrent,
       ),
     };
   }
@@ -791,6 +817,8 @@ class SingboxConfigBuilder {
     bool useSystemTunnel = true,
     Map<String, String>? resolvedHosts,
     bool allowLan = false,
+    TunnelShare? share,
+    ConcurrentRoutePlan? concurrent,
   }) {
     final profile =
         jsonDecode(jsonEncode(bundle.singboxProfile)) as Map<String, dynamic>;
@@ -875,15 +903,18 @@ class SingboxConfigBuilder {
         wgTag: wgEndpointTag,
         tunInbound: useSystemTunnel,
         bootstrapDomains: bootstrapDomains.toList(),
+        concurrent: concurrent,
       ),
       'inbounds': _inbounds(includeTun: useSystemTunnel, allowLan: allowLan),
-      'endpoints': endpoints,
+      'endpoints': [...?concurrent?.endpointMaps(), ...endpoints],
       'outbounds': outbounds,
       'route': _route(
         finalTag: wgEndpointTag,
         wgServerHost: bypassHost ?? carrierHost,
         extraRules: extraRules,
         allowLan: allowLan,
+        share: share,
+        concurrent: concurrent,
       ),
     };
   }
@@ -970,6 +1001,7 @@ class SingboxConfigBuilder {
     required String wgTag,
     required bool tunInbound,
     List<String> bootstrapDomains = const [],
+    ConcurrentRoutePlan? concurrent,
   }) {
     // Native TUN: bootstrap resolver on the underlying network so peer
     // hostnames can be resolved before the WireGuard endpoint is up.
@@ -977,7 +1009,10 @@ class SingboxConfigBuilder {
       {'tag': 'dns-direct', 'address': dnsBootstrapServer, 'detour': 'direct'},
       {'tag': 'dns-remote', 'address': remoteServer, 'detour': wgTag},
     ];
+    final privateServer = concurrent?.privateDnsServer();
+    final privateRule = concurrent?.privateDnsRule();
     final rules = <Map<String, dynamic>>[
+      ?privateRule,
       for (final domain in bootstrapDomains)
         if (domain.isNotEmpty)
           {
@@ -986,7 +1021,10 @@ class SingboxConfigBuilder {
           },
     ];
     return {
-      'servers': servers,
+      'servers': [
+        ...servers,
+        ?privateServer,
+      ],
       if (rules.isNotEmpty) 'rules': rules,
       'final': 'dns-remote',
       'strategy': 'prefer_ipv4',
@@ -1070,19 +1108,39 @@ class SingboxConfigBuilder {
     };
   }
 
-  /// Local/bypass rules that must run before [final]. Tunnel DNS capture comes
-  /// first so queries to [tunDnsAddress] reach sing-box's DNS module locally.
-  /// (sing-box config action name: `hijack-dns`.)
+  /// Local rules before [final], in order:
   ///
-  /// With [allowLan], private destinations that still reach sing-box (the
-  /// local mixed proxy, or a platform that ignores excluded routes) leave on
-  /// the physical network instead of the exit node, which cannot reach them.
+  /// 1. Handshake bypass for a non-loopback [wgServerHost] (unchanged).
+  /// 2. At most one [share]: inbound [wgEndpointTag], that peer's
+  ///    `source_ip_cidr`, that destination port, outbound `direct`.
+  /// 3. Reject every other packet that entered on [wgEndpointTag].
+  /// 4. DNS capture, then `127.0.0.0/8` direct, then Allow LAN direct.
+  ///
+  /// DNS capture stays ahead of the loopback and LAN directs so queries to
+  /// [tunDnsAddress] reach sing-box locally (`hijack-dns`). The reject stays
+  /// ahead of those directs so tunnel ingress cannot use them. With
+  /// [allowLan], private destinations that still reach sing-box from this
+  /// device leave on the physical network instead of the exit node.
   static List<Map<String, dynamic>> _localRouteRules({
     String? wgServerHost,
     bool allowLan = false,
+    TunnelShare? share,
+    ConcurrentRoutePlan? concurrent,
   }) {
     final rules = <Map<String, dynamic>>[
+      if (share != null)
+        {
+          'inbound': [wgEndpointTag],
+          'source_ip_cidr': [share.peerCidr],
+          'port': [share.port],
+          'outbound': 'direct',
+        },
+      {
+        'inbound': [wgEndpointTag],
+        'action': 'reject',
+      },
       {'protocol': 'dns', 'action': 'hijack-dns'},
+      ...?concurrent?.pinnedRouteRules(),
       {
         'ip_cidr': ['127.0.0.0/8'],
         'outbound': 'direct',
@@ -1102,9 +1160,16 @@ class SingboxConfigBuilder {
     String? wgServerHost,
     List<Map<String, dynamic>> extraRules = const [],
     bool allowLan = false,
+    TunnelShare? share,
+    ConcurrentRoutePlan? concurrent,
   }) => {
     'rules': [
-      ..._localRouteRules(wgServerHost: wgServerHost, allowLan: allowLan),
+      ..._localRouteRules(
+        wgServerHost: wgServerHost,
+        allowLan: allowLan,
+        share: share,
+        concurrent: concurrent,
+      ),
       ...extraRules,
     ],
     'final': finalTag,

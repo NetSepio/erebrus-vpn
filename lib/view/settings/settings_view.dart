@@ -10,6 +10,7 @@ import '../../settings/app_settings_controller.dart';
 import '../../settings/disguise_profile.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/premium_widgets.dart';
+import '../../vpn/private_network_flag.dart';
 import '../../vpn/vpn_controller.dart';
 import '../../vpn/vpn_models.dart';
 import 'about_view.dart';
@@ -315,6 +316,27 @@ class _SettingsViewState extends State<SettingsView> {
                     ),
                   ),
                 ),
+                _RowDivider(),
+                Obx(() {
+                  final on = privateNetworksEnabled(
+                    setting: settings.privateNetworks.value,
+                  );
+                  return _GroupRow(
+                    icon: Icons.hub_outlined,
+                    title: 'Private networks',
+                    subtitleMaxLines: null,
+                    subtitle: on
+                        ? 'Networks tab is on. Internet connect and disconnect stay the same.'
+                        : 'Off. Lists workspace networks, members, and services. Does not change Internet VPN.',
+                    trailing: EreToggle(
+                      value: on,
+                      onChanged: (value) {
+                        if (kPrivateNetworksCompileFlag) return;
+                        settings.setPrivateNetworks(value);
+                      },
+                    ),
+                  );
+                }),
                 if (PlatformCapabilities.supportsSplitTunnel) ...[
                   _RowDivider(),
                   Obx(() {

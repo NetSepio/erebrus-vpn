@@ -19,6 +19,7 @@ class AppSettingsController extends GetxController {
   static const _kDnsResolver = 'settings.dns_resolver';
   static const _kBrowserDarkPages = 'settings.browser_dark_pages';
   static const _kAllowLan = 'settings.allow_lan';
+  static const _kPrivateNetworks = 'settings.private_networks';
   static const _kVerboseTunnelLogs = 'settings.verbose_tunnel_logs';
   static const _kSplitTunnelEnabled = 'settings.split_tunnel_enabled';
   static const _kSplitTunnelMode = 'settings.split_tunnel_mode';
@@ -38,6 +39,10 @@ class AppSettingsController extends GetxController {
   /// tunnel so apps can reach devices on the same Wi-Fi. Off is a strict full
   /// tunnel. Takes effect on the next connect.
   final allowLan = true.obs;
+
+  /// Private networks tab. Off until the user turns it on. The compile flag
+  /// `EREBRUS_PRIVATE_NETWORKS` can also enable the tab.
+  final privateNetworks = false.obs;
 
   /// "Detailed tunnel logs": sing-box logs every connection's destination to
   /// the system log. Off by default; for troubleshooting only. Takes effect on
@@ -72,6 +77,7 @@ class AppSettingsController extends GetxController {
     onboardingSeen.value = prefs.getBool(_kOnboardingSeen) ?? false;
     splitTunnelEnabled.value = prefs.getBool(_kSplitTunnelEnabled) ?? false;
     allowLan.value = prefs.getBool(_kAllowLan) ?? true;
+    privateNetworks.value = prefs.getBool(_kPrivateNetworks) ?? false;
     verboseTunnelLogs.value = prefs.getBool(_kVerboseTunnelLogs) ?? false;
     browserDarkPages.value = prefs.getBool(_kBrowserDarkPages) ?? true;
     splitTunnelMode.value = SplitTunnelMode.fromName(
@@ -163,6 +169,12 @@ class AppSettingsController extends GetxController {
     allowLan.value = value;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kAllowLan, value);
+  }
+
+  Future<void> setPrivateNetworks(bool value) async {
+    privateNetworks.value = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kPrivateNetworks, value);
   }
 
   Future<void> setVerboseTunnelLogs(bool value) async {
