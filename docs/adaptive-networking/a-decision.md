@@ -1,6 +1,6 @@
 # A — last-good carrier
 
-The client pin is sing-box v1.14.9 (`45705f2fd5aaece9b64ee55802b5ec04e658c6a0`). Adaptive selection is a reorder of the carriers Auto and Stealth already try. It is off unless `EREBRUS_ADAPTIVE_AUTO=true`.
+The client pin is sing-box v1.11.15 (`bc35aca01704497c179da1a03e45ad8e32f1a51b`). Stage U did not move it. Adaptive selection is a reorder of the carriers Auto and Stealth already try. It is off unless `EREBRUS_ADAPTIVE_AUTO=true`.
 
 When it is off, `orderCarriers` returns the permitted list unchanged: Auto is WireGuard, then VLESS, then Hysteria2. WireGuard mode is never reordered. Stealth never gains WireGuard. A remembered carrier is used only for the same node and the same endpoint, server key, and mode, and only for 12 hours. If UDP is known to be unavailable, only VLESS remains. An unknown UDP signal removes nothing.
 

@@ -6,7 +6,7 @@ No implementation. Dynamic add and remove of peers while an endpoint is running 
 
 Verified from this tree. `SingboxConfigBuilder` writes the peer list into the JSON once (`_buildDirectWireGuard` or the stealth profile's `peers` array). `VpnController` passes that JSON to `start`. There is no Dart, Kotlin, or Swift call that adds or removes a WireGuard peer on a live endpoint. A transport change builds a new config and starts it.
 
-## Pinned engine, sing-box v1.14.9
+## sing-box v1.14.9 source, not this pin
 
 `transport/wireguard/endpoint.go` at `45705f2fd5aaece9b64ee55802b5ec04e658c6a0` still assigns peers inside `Start` and calls `IpcSet` once. Nothing in that function updates peers later. `WireGuardPeerManager` does not call that path and does not restart the system VPN.
 

@@ -1,7 +1,23 @@
-sagernet/wireguard-go v0.0.8-0.20261125120826-afd160a056dc already takes
-device.state before device.ipcMutex in Device.Close. That is the order
-the v1.11.15 patch was trying to reach. Applying it here would be a
-reversed hunk and would put the locks back the wrong way.
+sagernet/wireguard-go v0.0.1-beta.7: take the state lock before the IPC lock in
+Device.Close, as Device.Up does and as upstream wireguard-go already does.
 
-This file has no diff on purpose. prepare_singbox_source skips git apply
-when no "diff --git" line is present and uses the module sing-box pins.
+Closing a device that was still coming up could deadlock. libbox exits the
+process when a close takes longer than 10 seconds.
+
+diff --git a/device/device.go b/device/device.go
+index 27caad0..e491e53 100644
+--- a/device/device.go
++++ b/device/device.go
+@@ -376,10 +376,10 @@ func (device *Device) RemoveAllPeers() {
+ }
+ 
+ func (device *Device) Close() {
+-	device.ipcMutex.Lock()
+-	defer device.ipcMutex.Unlock()
+ 	device.state.Lock()
+ 	defer device.state.Unlock()
++	device.ipcMutex.Lock()
++	defer device.ipcMutex.Unlock()
+ 	if device.isClosed() {
+ 		return
+ 	}

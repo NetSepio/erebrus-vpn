@@ -3,9 +3,9 @@ import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 
-/// Last engine fact: sing-box 1.14.9 writes WireGuard peers inside Start and
-/// does not call IpcSet again. This manager does not restart the system VPN.
-/// It restarts an inner userspace runtime when mesh is enabled.
+/// This manager does not restart the system VPN. The pinned client is
+/// sing-box v1.11.15. Mesh changes restart an inner userspace runtime
+/// only when mesh is enabled.
 class WireGuardPeerManager {
   WireGuardPeerManager({
     this.enabled = false,

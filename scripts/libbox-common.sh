@@ -5,10 +5,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # Pin sing-box SOURCE by commit (reproducible input).
-# v1.14.9 is the reviewed stable. Do not point a release build at a newer
-# prerelease or at an upstream binary: those release tags include with_tailscale.
-export SING_BOX_VERSION="${SING_BOX_VERSION:-v1.14.9}"
-export SING_BOX_COMMIT="${SING_BOX_COMMIT:-45705f2fd5aaece9b64ee55802b5ec04e658c6a0}"
+export SING_BOX_VERSION="${SING_BOX_VERSION:-v1.11.15}"
+export SING_BOX_COMMIT="${SING_BOX_COMMIT:-bc35aca01704497c179da1a03e45ad8e32f1a51b}"
 
 # Pin gomobile toolchain (avoid @latest drift between machines).
 export GOMOBILE_VERSION="${GOMOBILE_VERSION:-v0.0.0-20260611195102-4dd8f1dbf5d2}"
@@ -17,9 +15,8 @@ export GOMOBILE_VERSION="${GOMOBILE_VERSION:-v0.0.0-20260611195102-4dd8f1dbf5d2}
 export LIBBOX_TAGS="${LIBBOX_TAGS:-with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api}"
 
 # Erebrus Quantum bridge (SealPSK and the Drop file functions). It needs
-# Go 1.25+ (filippo.io/age v1.3.2). sing-box v1.14.9 declares go 1.26.0.
-# The Apple erebruspq build still requires Go 1.25 or 1.26 because a newer
-# toolchain stamps a higher macOS minimum. See build-erebruspq-apple.sh.
+# Go 1.25+ (filippo.io/age v1.3.2), and sing-box v1.11.15 links only up to
+# Go 1.26, so builds that include it need Go 1.25 or 1.26.
 export EREBRUSPQ_PKG="github.com/NetSepio/erebrus-vpn/native/erebruspq"
 export EREBRUSPQ_DIR="${ROOT_DIR}/native/erebruspq"
 
@@ -64,13 +61,8 @@ prepare_singbox_source() {
 }
 
 # Build against a patched copy of the wireguard-go version sing-box pins. The
-# module cache is read-only and shared, so it is not changed. A note with no
-# diff means the pinned module already has the required lock order.
+# module cache is read-only and shared, so it is not changed.
 patch_wireguard_go() {
-  if ! grep -q '^diff --git ' "${WIREGUARD_GO_PATCH}"; then
-    echo "▸ wireguard-go patch has no diff; using the module sing-box pins"
-    return 0
-  fi
   local dir="$1/wireguard-go" mod="github.com/sagernet/wireguard-go"
   go mod download "${mod}"
   cp -R "$(go list -m -f '{{.Dir}}' "${mod}")" "${dir}"
