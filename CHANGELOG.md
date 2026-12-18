@@ -1,10 +1,25 @@
 # Changelog
 
-## Unreleased — private prefixes beside one Internet exit
+## 1.1.3+17 — 2026-12-18
 
-The app can carry private network prefixes beside one Internet exit. Private networks stay off until the Private networks setting is turned on, or the build is compiled with `--dart-define=EREBRUS_PRIVATE_NETWORKS=true`. Internet VPN is unchanged either way. The bundled sing-box pin stays v1.11.15.
+### TL;DR
 
-Pull request checks build the unsigned macOS app and skip unsigned iOS. GitHub's hosted macOS runners were failing to start the iOS job and marking the pull request red.
+- Internet VPN is unchanged.
+- Private network prefixes can sit beside that one Internet connection. They stay off until Private networks is turned on.
+- The app still uses sing-box v1.11.15.
+
+### Changed
+
+- **Private networks stay off.** The app can carry private network prefixes beside one Internet exit. Nothing is added until the Private networks setting is turned on, or the build is compiled with `--dart-define=EREBRUS_PRIVATE_NETWORKS=true`. A prefix that has no tunnel of its own is not sent through the Internet exit.
+- **The last working carrier is optional.** Auto can try the last carrier that worked for the same node, for 12 hours, only when `EREBRUS_ADAPTIVE_AUTO` is set. It is off otherwise. WireGuard stays on WireGuard, and Stealth does not gain this.
+
+### Fixed
+
+- **Traffic that arrives from the VPN tunnel toward the device is rejected.** Outbound Internet VPN is unchanged.
+
+### Build
+
+- Pull request checks build the unsigned macOS app and skip unsigned iOS. GitHub's hosted macOS runners were failing to start the iOS job and marking the pull request red.
 
 ## 1.1.2+16 — 2026-12-18
 

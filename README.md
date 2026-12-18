@@ -57,7 +57,7 @@ without you having to fiddle with settings.
 | **Windows / Linux** | [GitHub Releases](https://github.com/NetSepio/erebrus-vpn/releases) (bundles from CI) |
 | **macOS** | Build from source — [docs/BUILD.md](docs/BUILD.md) |
 
-Current source version: **1.1.2+16**. See [CHANGELOG.md](CHANGELOG.md) for release notes.
+Current source version: **1.1.3+17**. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ---
 
@@ -92,7 +92,7 @@ Full setup, signing, and troubleshooting → **[docs/BUILD.md](docs/BUILD.md)**
 | Post-quantum keys: what is covered | [docs/PQ_INVENTORY.md](docs/PQ_INVENTORY.md) |
 
 **CI:** Every push to `main` runs analyze + tests. **Releases:** push a tag that
-matches `pubspec.yaml` (`1.1.0+14` → `v1.1.0`). The `Release` workflow then builds
+matches `pubspec.yaml` (`1.1.3+17` → `v1.1.3`). The `Release` workflow then builds
 Android, Windows and Linux and publishes a GitHub Release with that version's
 CHANGELOG section. Running it manually builds the same files without publishing.
 
