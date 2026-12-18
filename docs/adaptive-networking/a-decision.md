@@ -1,7 +1,7 @@
-# A — adaptive transport decision
+# A — last-good carrier
 
-Stage A is not implemented.
+The client pin is sing-box v1.14.9 (`45705f2fd5aaece9b64ee55802b5ec04e658c6a0`). Adaptive selection is a reorder of the carriers Auto and Stealth already try. It is off unless `EREBRUS_ADAPTIVE_AUTO=true`.
 
-The plan forbids adaptive transport on the old engine, and the pin did not move. The client is still sing-box v1.11.15 (`bc35aca01704497c179da1a03e45ad8e32f1a51b`). Retargeting that pin to v1.14.9 was stopped because `scripts/patches/sing-box.patch` and `scripts/patches/wireguard-go.patch` do not apply there. `scripts/libbox-common.sh` and `scripts/singbox-runtime.cmake` still name v1.11.15. See `u-engine-audit.md`.
+When it is off, `orderCarriers` returns the permitted list unchanged: Auto is WireGuard, then VLESS, then Hysteria2. WireGuard mode is never reordered. Stealth never gains WireGuard. A remembered carrier is used only for the same node and the same endpoint, server key, and mode, and only for 12 hours. If UDP is known to be unavailable, only VLESS remains. An unknown UDP signal removes nothing.
 
-No behavior change. Nothing in the connect path, the route builder, or the private-network flag was changed to add adaptive transport.
+`VpnController` stores that memory in the process after a successful connect and reads it on the next connect. It does not open a second tunnel, probe around the kill switch, or change nodes. No mid-session switch was added. No phone, impaired-link, or `sing-box check` run was made. The unit tests cover the reorder rules only.
